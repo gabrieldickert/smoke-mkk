@@ -22,8 +22,10 @@ export default createRouter({
     if (savedPosition) return savedPosition
     if (to.hash) {
       const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      // top: 80 = 64 px sticky header + gap; the router ignores CSS scroll-margin.
-      return { el: to.hash, top: 80, behavior: reduce ? 'auto' : 'smooth' }
+      // top: the sticky header (64 px, 86 px from lg since F36) + 16 px gap; the router ignores
+      // CSS scroll-margin, so the header is measured.
+      const header = document.querySelector('header')?.offsetHeight ?? 64
+      return { el: to.hash, top: header + 16, behavior: reduce ? 'auto' : 'smooth' }
     }
     return { top: 0 }
   },

@@ -21,11 +21,13 @@ export interface Machine {    // one vending machine; the id the inventory route
   pictureUrl: string | null;   // absolute URL of a photo of this machine (B6); null for most machines
 }
 
+export type Availability = "Available" | "Low" | "SoldOut" | "Unknown";   // B12 traffic light, §4.2; never a count. Unknown: B13, list older than VENDON_STALE_MINUTES
+
 export interface InventoryItem {   // one Vendon stock item on this machine (B7); no images
   productId: number;     // Vendon stock_id
   name: string;          // Vendon name without the "SM:" prefix
   category: Category;    // keyword rule, §4.2
-  quantity: number;      // >= 0, summed over the machine's slots
+  availability: Availability;   // B12: replaces quantity; stock counts never reach the browser
   priceCents: number;    // >= 0, lowest slot price
 }
 
@@ -36,17 +38,14 @@ export interface SearchHit {   // B9: a machine whose current stock matches a pr
 
 export interface Inventory {
   machineId: number;
-  updatedAt: string | null;   // when the API fetched it from Vendon; null when no items
+  updatedAt: string | null;   // when the poller fetched this list from Vendon (B8); null when no items
   items: InventoryItem[];     // sorted by category (Vape, Tobacco, Accessory, Drink, Snack, Other), then name
 }
 
-export interface InventoryWrite {   // PUT body element
-  productId: number;
-  quantity: number;
-  priceCents: number;
-}
-
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+// docs/PLAN.md §8: VITE_API_BASE is set only for the GitHub Pages build (the VM's API origin, no
+// trailing slash). Unset → "" → same origin, as on the VM (nginx) and the dev server (Vite proxy).
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const url = `${import.meta.env.VITE_API_BASE ?? ""}${path}`;
   const res = await fetch(url, { signal, headers: { Accept: "application/json" } });
   if (!res.ok) throw new Error(`${res.status} ${url}`);
   return res.json() as Promise<T>;

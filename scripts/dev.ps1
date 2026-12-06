@@ -91,8 +91,10 @@ if (Test-Port $apiPort) {
     $env:ConnectionStrings__Default = "Host=localhost;Port=$dbPort;Database=smoke;Username=smoke;Password=$($envVars['DB_PASSWORD'])"
     $env:VENDON_API_KEY = $envVars['VENDON_API_KEY']
     if ($envVars['VENDON_BASE_URL']) { $env:VENDON_BASE_URL = $envVars['VENDON_BASE_URL'] }
+    if ($envVars['STOCK_LOW_PERCENT']) { $env:STOCK_LOW_PERCENT = $envVars['STOCK_LOW_PERCENT'] }
+    if ($envVars['VENDON_STALE_MINUTES']) { $env:VENDON_STALE_MINUTES = $envVars['VENDON_STALE_MINUTES'] }
     Start-Process powershell -ArgumentList '-NoExit', '-Command', "`$Host.UI.RawUI.WindowTitle='SMOKE API :$apiPort'; dotnet run --project backend --launch-profile http"
-    Remove-Item Env:ConnectionStrings__Default, Env:VENDON_API_KEY, Env:VENDON_BASE_URL -ErrorAction SilentlyContinue
+    Remove-Item Env:ConnectionStrings__Default, Env:VENDON_API_KEY, Env:VENDON_BASE_URL, Env:STOCK_LOW_PERCENT, Env:VENDON_STALE_MINUTES -ErrorAction SilentlyContinue
 }
 
 # 4. Site.

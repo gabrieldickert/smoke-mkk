@@ -1,17 +1,22 @@
 <script setup lang="ts">
-import { motion, useReducedMotion } from 'motion-v'
+import { useReducedMotion } from 'motion-v'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { fetchLocations, type Location } from '../api'
 import InventoryPanel from '../components/InventoryPanel.vue'
+import MachineTypes from '../components/MachineTypes.vue'
 import MachineMap from '../components/MachineMap.vue'
 import Reveal from '../components/Reveal.vue'
-import SmokeDivider from '../components/SmokeDivider.vue'
-import SmokeIntro from '../components/SmokeIntro.vue'
-import SocialLinks from '../components/SocialLinks.vue'
-import AuroraBackground from '../components/ui/AuroraBackground.vue'
-import FlipWords from '../components/ui/FlipWords.vue'
+import { useRotation } from '../rotation'
 
-const WORDS = ['Vapes', 'Tabak', 'Rauchzubehör', 'Drinks', 'Snacks']
+// Word slider (docs/PLAN.md §4.3 "Website draft" 3, §6 slider.*): one word at a time, wrapping at
+// both ends; runs by itself every 4 s (ROTATION_MS) with the slide transition (owner, 2026-12-06), paused on
+// hover / keyboard focus, stopped for good by the first arrow click (the WCAG 2.2.2 stop mechanism;
+// no pause/play button, owner), never under reduced motion, only on screen (rotation.ts, shared
+// with the machine carousel).
+const SLIDER_WORDS = ['Snack', 'Vape', 'Drink']
+const sliderEl = ref<HTMLElement | null>(null)
+const slider = useRotation(SLIDER_WORDS.length, sliderEl)
+const { index: wordIndex, step } = slider
 
 const reduceMotion = useReducedMotion()
 // One map marker per location; a location holds one or more machines (docs/PLAN.md §5, B5).
@@ -19,8 +24,6 @@ const locations = ref<Location[]>([])
 const status = ref<'loading' | 'ready' | 'error'>('loading')
 const selectedId = ref<number | null>(null) // location id
 const selected = computed(() => locations.value.find((l) => l.id === selectedId.value) ?? null)
-// §6 hero.tagline: n = active machines across all locations, not the number of markers.
-const machineCount = computed(() => locations.value.reduce((n, l) => n + l.machines.length, 0))
 
 // Visitor position (docs/PLAN.md §4.3 "Nearest machine marking"): memory only, never stored or sent.
 // Distances and "nearest" are per location.
@@ -44,18 +47,7 @@ const mapSection = ref<HTMLElement | null>(null)
 const mapWrap = ref<HTMLElement | null>(null)
 const wide = window.matchMedia('(min-width: 768px)') // Tailwind md: map and panel side by side
 
-// The first-screen caret is hidden once the map section is reached: while #standorte has entered
-// the viewport or lies above it. One observer; it fires on entering and leaving, which is all
-// this needs.
-const caretHidden = ref(false)
-let caretObserver: IntersectionObserver | null = null
-
 onMounted(async () => {
-  caretObserver = new IntersectionObserver((entries) => {
-    const e = entries[entries.length - 1]
-    if (e) caretHidden.value = e.isIntersecting || e.boundingClientRect.top < 0
-  })
-  if (mapSection.value) caretObserver.observe(mapSection.value)
   // Never prompt on load: only a permission the visitor granted earlier is used, and then only to
   // mark and sort (no selection, no scrolling). A site blocked earlier shows geo.blocked at once.
   // The same PermissionStatus reports a later re-allow (F27, onPermissionChange).
@@ -77,52 +69,9 @@ onMounted(async () => {
   }
 })
 
-// Section smoke reveal (docs/PLAN.md §4.3, F22): a small replay of the intro over #standorte the
-// first time it is reached, once per full page load (module flag below the script). The owner:
-// the map is never seen uncovered. So the cloud is already there, thick and holding, when the
-// section scrolls in: `approach` (half a viewport ahead) mounts it held and drops it again if
-// the visitor turns back before the reveal (no rAF off screen). `reveal` (the section's top past
-// the lower third of the viewport; unlike a ratio threshold this also fires for a section taller
-// than 3 viewports) releases the hold, sets the flag and ends both observers. A jump that fires
-// both at once mounts and dissolves in one step; the base is opaque on its first paint either
-// way. Skipped at the reveal, flag set, while App.vue's page-load intro (.smoke-intro) is still
-// up; never under reduced motion. The approach ignores the intro, so a cloud held under it is
-// already in place if the intro ends while the section is near.
-const sectionSmoke = ref(false)
-const smokeHold = ref(true)
-let approach: IntersectionObserver | null = null
-let reveal: IntersectionObserver | null = null
-
-onMounted(() => {
-  if (sectionSmokeSeen || !mapSection.value) return
-  approach = new IntersectionObserver(
-    (entries) => {
-      const e = entries[entries.length - 1]
-      if (e && !sectionSmokeSeen) sectionSmoke.value = e.isIntersecting && !reduceMotion.value
-    },
-    { rootMargin: '0px 0px 50% 0px' },
-  )
-  reveal = new IntersectionObserver(
-    (entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return
-      approach?.disconnect()
-      reveal?.disconnect()
-      sectionSmokeSeen = true
-      sectionSmoke.value = !reduceMotion.value && !document.querySelector('.smoke-intro')
-      smokeHold.value = false
-    },
-    { rootMargin: '0px 0px -33% 0px' },
-  )
-  approach.observe(mapSection.value)
-  reveal.observe(mapSection.value)
-})
-
 onUnmounted(() => {
   unmounted = true
   geoPermission?.removeEventListener('change', onPermissionChange)
-  caretObserver?.disconnect()
-  approach?.disconnect()
-  reveal?.disconnect()
 })
 
 function scrollToMap() {
@@ -133,7 +82,7 @@ function scrollToMap() {
 }
 
 // One selection path for marker, panel list and CTA. Below md the panel sits under the map; a
-// selection scrolls the map card under the sticky header (scroll-mt-20), so the pin just picked
+// selection scrolls the map card under the sticky header (scroll-mt), so the pin just picked
 // and the panel's detail header below it are on screen together (F24).
 function select(id: number | null) {
   selectedId.value = id
@@ -186,240 +135,243 @@ function skipMap() {
   ;(document.getElementById('machine-search') ?? document.getElementById('panel-back'))?.focus()
 }
 
-// Hero CTA and pitch-band caret. A plain hash jump would scroll to the right place (router.ts /
-// scroll-mt-20), but it does not focus the section; this does, so the next Tab continues in the
-// map, not in the hero.
+// Hero CTA. A plain hash jump would scroll to the right place (router.ts / scroll-mt), but it does
+// not focus the section; this does, so the next Tab continues in the map, not in the hero.
 function focusMap() {
   scrollToMap()
   mapSection.value?.focus({ preventScroll: true })
 }
 
-// The caret fades out at once on click; the observer keeps it hidden while the map is in view.
-function caretToMap() {
-  caretHidden.value = true
-  focusMap()
-}
-
-// Only the hero CTA asks for the location (the prompt comes from this click), then selects the
-// nearest location. The caret never prompts.
+// The hero CTA asks for the location (the prompt comes from this click), then selects the
+// nearest location.
 function jumpToMap() {
   focusMap()
   if (status.value !== 'error') locate(true)
 }
 </script>
 
-<script lang="ts">
-// Module scope (not per instance): the F22 section smoke plays once per full page load, so SPA
-// navigation away and back to / does not replay it. No storage.
-let sectionSmokeSeen = false
-</script>
-
 <template>
-  <div class="aurora-everywhere">
+  <div>
     <!-- Single element root (no comment above it): App.vue wraps RouterView in <Transition mode="out-in">. -->
-    <!-- "aurora-everywhere": the hero's aurora layer is one fixed backdrop behind the whole page
-         (main.css; docs/PLAN.md §4.3 "Aurora on all sections"). -->
-    <!-- First screen = hero + pitch band (owner, docs/PLAN.md §4.3): together they fill the screen
-         below the header, split 60 % hero / 40 % pitch band (the upper divider belongs to the pitch
-         share), content centred in each, the caret at the bottom; the map section starts right below
-         the fold. Basis 0 (unitless: 0% would resolve to content height, the wrapper has only a
-         min-height) + min-height auto: a share never shrinks below its content, so the ratio
-         drifts instead of clipping, and shorter phones grow the wrapper (min-h), never clip. -->
-    <div class="relative flex min-h-[calc(100svh-4rem)] flex-col">
-      <!-- overflow-x-clip: FlipWords' leave animation scales the word 2x; without the clip a long
-           word would briefly widen the page on phones. clip (not hidden) keeps y visible. -->
-      <AuroraBackground
-        class="aurora-brand h-auto flex-[6_1_0] overflow-x-clip bg-background px-4 text-foreground dark:bg-background"
-      >
-        <!-- Vertical padding lives here, not on the flex item: padding on the item would count
-             towards its zero flex basis and skew the 60/40 split. flex-1: fills the hero share. -->
-        <Reveal class="relative z-10 flex w-full flex-1 flex-col items-center pt-2 pb-6 text-center">
-          <!-- Three rows (owner, docs/PLAN.md §4.3 "Headline down to the CTA, bigger", F13): only the
-               logo at the top; headline → tagline → CTA as one tight group centred in the flex-1
-               middle row (the free space splits above and below it; py-4 = the 1rem minimum, which
-               binds at 1280×800); the social block at the bottom, 1.5rem (pb-6) above the glowing
-               divider, clear of its smoke rim. DOM and focus order unchanged. -->
-          <img
-            src="/logo.webp"
-            alt="SMOKE"
-            width="96"
-            height="96"
-            class="size-24 rounded-3xl shadow-[0_0_64px_var(--glow)]"
-          />
-          <div class="flex flex-1 flex-col items-center justify-center py-4">
-            <!-- Fluid size (F13, docs/PLAN.md §4.3 "Headline down to the CTA, bigger"): RAUCHZUBEHÖR
-                 is ~7.6em wide incl. FlipWords' trailing nbsp, plus its px-2. It must fit one line
-                 from 320 px up, so the size follows the viewport ((100vw − 3rem) / 7.9; measured
-                 ~4 % headroom at 320 and 375 px) and caps at 4.5rem: with the gaps at their minimum,
-                 the largest that keeps the hero inside its 60 % at 1280×800 (5rem needs 9 px more).
-                 min-h + fixed leading reserve the line while FlipWords swaps words (v-show gap). -->
-            <h1
-              class="min-h-[1.1em] text-[length:clamp(1.75rem,calc((100vw_-_3rem)/7.9),4.5rem)] leading-[1.1] font-bold uppercase tracking-tight"
-            >
-              <span class="sr-only">{{ WORDS.join(' · ') }}</span>
-              <!-- Reduced motion: every word stays whole; a line may only break after a separator. -->
-              <span
-                v-if="reduceMotion"
-                aria-hidden="true"
-                class="block text-balance text-secondary [text-shadow:0_0_28px_var(--glow)]"
-              >
-                <template v-for="(word, i) in WORDS" :key="word">
-                  <span class="whitespace-nowrap"
-                    >{{ word
-                    }}<span v-if="i < WORDS.length - 1" class="text-primary">&nbsp;·</span></span
-                  >{{ ' ' }}
-                </template>
-              </span>
-              <FlipWords
-                v-else
-                aria-hidden="true"
-                :words="WORDS"
-                :duration="4000"
-                class="text-secondary [text-shadow:0_0_28px_var(--glow)] dark:text-secondary"
-              />
-            </h1>
-            <!-- Always rendered, hidden (visually and from AT) until there is a count: the sentence
-                 itself reserves its one- or two-line height, so nothing below moves when the API
-                 answers — a direct load of /#standorte has already scrolled by then. -->
-            <!-- Heroic tagline (owner, docs/PLAN.md §4.3): display type, second only to the headline
-                 (ui-ux-pro-max type hierarchy: h1 36/60 px > count 30/48 px > region 24/36 px). The
-                 count keeps its lower-case "x" (owner's wording). -->
-            <p
-              :class="{ invisible: !machineCount }"
-              class="mt-2 max-w-4xl text-2xl leading-tight font-bold uppercase tracking-tight text-balance text-foreground sm:text-4xl"
-            >
-              <span class="text-3xl normal-case text-secondary [text-shadow:0_0_28px_var(--glow)] sm:text-5xl"
-                >{{ machineCount }}x</span
-              >
-              <!-- One line on purpose: Vue drops whitespace-only text containing a newline, which
-                   would remove the only break between the two units. -->
-              im <span class="whitespace-nowrap">Main-Kinzig-Kreis</span> <span class="whitespace-nowrap">und Umgebung</span>
-            </p>
-            <div class="mt-4">
-              <a
-                href="#standorte"
-                class="inline-flex min-h-12 items-center gap-2 rounded-xl bg-primary px-5 py-3 text-base font-semibold uppercase tracking-wide text-primary-foreground shadow-[0_0_24px_var(--glow)] transition-colors duration-200 hover:bg-primary/85 sm:px-7 sm:text-lg"
-                @click.exact.prevent="jumpToMap"
-              >
-                <svg
-                  class="size-5 shrink-0"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z" />
-                  <circle cx="12" cy="10" r="3" />
-                </svg>
-                <span class="text-balance">Automat in deiner Nähe finden</span>
-              </a>
-            </div>
-          </div>
-          <div class="flex flex-col items-center">
-            <p class="text-sm text-muted-foreground text-balance">
-              Folg uns, um nichts zu verpassen!
-            </p>
-            <div class="mt-2">
-              <SocialLinks variant="cta" />
-            </div>
-          </div>
-        </Reveal>
-      </AuroraBackground>
+    <!-- Website draft (docs/PLAN.md §4.3 "Website draft", F36): hero → word slider → USP band →
+         What's inside? → #standorte. No first-screen split any more (the 60/40 rule, the caret, FlipWords, the
+         tagline, the social CTAs, the pitch band, the aurora and the glowing dividers are gone);
+         sections are separated by plain 1 px Off White lines inside the content width. -->
 
-      <!-- Dividers on both boundaries, hero | pitch band and pitch band | map (owner, docs/PLAN.md
-           §4.3 "Glowing dividers", "Organic divider line"): SmokeDivider, a wavering thread with its
-           smoke rim. They sit outside the band's overflow-hidden so the glow is not clipped; z-[1]
-           so the lower smoke strip paints over the next section rather than under it. -->
-      <div class="flex flex-[4_1_0] flex-col">
-        <SmokeDivider class="relative z-[1] h-0.5 shrink-0" />
+    <!-- Hero (item 2): gradient, hero.kicker over the Hauptlogo, which is the page's <h1>
+         (hero.logo.alt). No edge smoke images (owner, 2026-12-06): the only smoke is the animation
+         (intro, scroll smoke). -->
+    <section class="hero-backdrop px-6 pt-[clamp(3.5rem,6.7vw,6rem)] pb-[clamp(4rem,8.3vw,7.5rem)] text-center">
+      <p class="kicker mx-auto mb-[clamp(1.5rem,2.8vw,2.5rem)] max-w-4xl text-[clamp(1.1875rem,2vw,1.625rem)] leading-snug text-balance text-primary">
+        Dein 24/7 Automat im <span class="whitespace-nowrap">Main-Kinzig-Kreis</span> &amp;&nbsp;Umgebung
+      </p>
+      <h1>
+        <img
+          src="/brand/logo-hero.webp"
+          alt="Smoke MKK – 24/7 Premium Stuff"
+          width="2020"
+          height="760"
+          fetchpriority="high"
+          class="mx-auto h-auto w-[min(47.5rem,100%)]"
+        />
+      </h1>
+    </section>
 
-        <!-- Pitch band (F9): the middle section between hero and map. A soft radial glow between the
-             two glowing dividers; all from tokens, no image, no new component. -->
-        <!-- flex-1 of the pitch share, content centred; pb-12 keeps the text clear of the caret,
-             which sits in that padding. The share is ~295 px at 1280×800 and 375×812. -->
-        <section
-          aria-labelledby="pitch-heading"
-          class="relative isolate flex flex-1 flex-col justify-center overflow-hidden px-4 pt-2 pb-12"
+    <!-- Word slider, hero.lead and the CTA (item 3). -->
+    <section class="mx-auto max-w-[82rem] overflow-x-clip px-4 pt-[clamp(4rem,6.7vw,6rem)] sm:px-6">
+      <Reveal class="relative">
+        <!-- Purple specks as in the draft (colour and positions sampled from it, % of this block),
+             decorative. -->
+        <svg
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-0 size-full overflow-visible text-speck"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="3"
         >
-          <div
-            aria-hidden="true"
-            class="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_center,var(--spotlight),transparent_65%)] opacity-60"
-          />
-          <Reveal class="mx-auto max-w-[40rem] text-center">
-            <h2
-              id="pitch-heading"
-              class="text-2xl font-bold uppercase tracking-tight text-balance sm:text-4xl"
+          <circle cx="45.6%" cy="6%" r="2.5" />
+          <circle cx="62.8%" cy="0%" r="2.5" />
+          <circle cx="74%" cy="6%" r="7" />
+          <circle cx="69.8%" cy="11.6%" r="1" fill="currentColor" />
+          <circle cx="81.5%" cy="19.6%" r="2.5" />
+          <circle cx="87.2%" cy="17.3%" r="1.5" />
+          <circle cx="97.7%" cy="12.2%" r="7" />
+          <circle cx="96.5%" cy="17.8%" r="1.5" />
+          <circle cx="6.2%" cy="93.8%" r="6" />
+          <circle cx="7.4%" cy="99%" r="1.5" />
+          <circle cx="16.6%" cy="99%" r="1.5" />
+          <circle cx="22.4%" cy="100%" r="2.5" />
+          <circle cx="29.8%" cy="87.6%" r="6" />
+          <circle cx="41%" cy="81.8%" r="1.5" />
+          <circle cx="58.3%" cy="88%" r="1.5" />
+        </svg>
+        <!-- The sentence for assistive tech; the large type below is its aria-hidden picture. Not a
+             live region (§4.3 item 3): nothing is announced every 4 s, the text is the current word. -->
+        <p class="sr-only">Get your {{ SLIDER_WORDS[wordIndex] }} here!</p>
+        <!-- 3 × 3 grid: the lead sits on the word's left edge, the tail on its right edge (as in the
+             draft), the arrows flank the word row. All three words share one cell, so the slot is
+             as wide as the widest word: nothing shifts and the arrows stay put while words change.
+             Line spacing (owner, §4.3 item 3): at leading 0.86 each line box is Anton's cap height
+             (ascent 1.18, descent 0.33, caps 0.86 em: the half-leading cancels out), so the row gap
+             is the visible gap between the glyphs, clamp(12px, 2vw, 28px) + 2 px for the round letters'
+             overshoot (S, C: 0.01 em past cap height and baseline); never touching. Hover and
+             keyboard focus anywhere in this grid pause the rotation. -->
+        <div
+          ref="sliderEl"
+          :style="{ '--slide-dir': slider.dir.value }"
+          v-on="slider.listeners"
+          class="heading relative mx-auto grid w-max max-w-full grid-cols-[auto_auto_auto] items-center gap-x-[clamp(0.25rem,3vw,3rem)] gap-y-[calc(clamp(0.75rem,2vw,1.75rem)_+_2px)] leading-[0.86]"
+        >
+          <span aria-hidden="true" class="slider-lead col-start-2 row-start-1 justify-self-start">Get your</span>
+          <button type="button" aria-label="Vorheriges Produkt" class="slider-arrow col-start-1 row-start-2" @click="step(-1)">
+            <svg viewBox="0 0 26 30" fill="currentColor" aria-hidden="true">
+              <path d="M0 15 26 0v30z" />
+            </svg>
+          </button>
+          <!-- All three words in one cell (as wide as the widest), clipped sideways to it: the slide
+               transition (main.css) moves them by exactly the slot width, nothing else moves. -->
+          <span aria-hidden="true" class="slider-word col-start-2 row-start-2 grid overflow-x-clip">
+            <span
+              v-for="(word, i) in SLIDER_WORDS"
+              :key="word"
+              :class="slider.slideClass(i)"
+              class="col-start-1 row-start-1 text-center"
+              >{{ word }}</span
             >
-              Spät dran? <span class="text-secondary [text-shadow:0_0_28px_var(--glow)]">Wir nicht.</span>
-            </h2>
-            <p class="mt-3 text-base leading-relaxed text-foreground/85 text-pretty sm:text-lg">
-              Tanke zu, Kiosk zu, Kühlschrank leer? Unsere Automaten haben trotzdem auf. Kalte Drinks, Snacks und der Rest vom Sortiment, auch sonntags und nachts um drei.
-            </p>
-          </Reveal>
-          <!-- Scroll cue at the bottom centre of the first screen: bounces three times once fully in
-               view (i.e. after load), then rests; no motion when reduced. The bounce is on the inner
-               span: the link's own transform centres it. Scroll + focus like the CTA, no location prompt.
-               Hidden once the map section is reached: the opacity fades (300 ms), then visibility
-               follows, so the invisible caret is neither clickable nor in the tab order; showing
-               flips visibility first. Instant with reduced motion (global rule in main.css). -->
+          </span>
+          <button type="button" aria-label="Nächstes Produkt" class="slider-arrow col-start-3 row-start-2" @click="step(1)">
+            <svg viewBox="0 0 26 30" fill="currentColor" aria-hidden="true">
+              <path d="M26 15 0 0v30z" />
+            </svg>
+          </button>
+          <span aria-hidden="true" class="slider-tail relative col-start-2 row-start-3 justify-self-end"
+            >here!<svg
+              viewBox="0 0 70 170"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              class="absolute top-[-0.3em] left-full ml-[0.35em] h-[1.65em] w-auto"
+            >
+              <path vector-effect="non-scaling-stroke" d="M8 6c38 4 58 40 36 70-10 14-30 12-30 0 0-14 30-12 36 8 6 22-6 50-30 76" />
+              <path vector-effect="non-scaling-stroke" d="M14 150l6 18 18-6" /></svg
+          ></span>
+        </div>
+      </Reveal>
+
+      <Reveal>
+        <!-- hero.lead: Pink, Extrabold ≥ 19 px (large-text rule, 4.1:1 on the page); two lines from
+             md, the break after the first sentence. -->
+        <p
+          class="kicker mx-auto mt-8 max-w-[51.25rem] text-center text-[clamp(1.1875rem,1.8vw,1.5rem)] leading-[1.35] tracking-[0.08em] text-balance text-primary normal-case"
+        >
+          <span class="md:block">Ob mitten in der Nacht oder einfach zwischendurch.</span>
+          Entdecke Snacks, Drinks&nbsp;&amp;&nbsp;Mehr. Rund um die Uhr.
+        </p>
+        <div class="mt-10 flex justify-center">
+          <!-- hero.cta.map: full Pink pill, Off White Extrabold ≥ 22 px (3.6:1, large text), pin
+               icon; jump + focus + location prompt as since F6/F24 (jumpToMap). Below sm the
+               tracking, gap and icon tighten so the label stays on one line at 320 px. -->
           <a
             href="#standorte"
-            aria-label="Unsere Standorte"
-            :class="[
-              'absolute bottom-1 left-1/2 grid size-11 -translate-x-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground',
-              caretHidden
-                ? 'invisible opacity-0 [transition:color_200ms,opacity_300ms,visibility_0s_linear_300ms]'
-                : '[transition:color_200ms,opacity_300ms,visibility_0s]',
-            ]"
-            @click.exact.prevent="caretToMap"
+            class="inline-flex min-h-16 w-[min(43.75rem,100%)] items-center justify-center gap-2.5 rounded-full bg-primary px-3 py-3 text-[clamp(1.375rem,2vw,1.75rem)] leading-tight font-extrabold tracking-[0.05em] text-foreground uppercase transition-colors duration-200 hover:bg-primary/85 sm:gap-6 sm:px-6 sm:tracking-[0.08em]"
+            @click.exact.prevent="jumpToMap"
           >
-            <motion.span
-              class="block"
-              :while-in-view="reduceMotion ? undefined : { y: [0, 8, 0] }"
-              :in-view-options="{ once: true, amount: 1 }"
-              :transition="{ duration: 0.6, ease: 'easeInOut', repeat: 2, delay: 0.3 }"
+            <svg
+              class="h-7 w-6 shrink-0 sm:h-[2.125rem] sm:w-[1.875rem]"
+              viewBox="0 0 24 28"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              aria-hidden="true"
             >
-              <svg
-                class="size-7"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="m6 9 6 6 6-6" />
-              </svg>
-            </motion.span>
+              <path d="M12 26s9-8.2 9-15a9 9 0 0 0-18 0c0 6.8 9 15 9 15z" />
+              <circle cx="12" cy="11" r="3.2" />
+            </svg>
+            Automat finden
           </a>
-        </section>
-      </div>
-      <SmokeDivider class="absolute inset-x-0 bottom-0 z-[1] h-0.5" />
-    </div>
+        </div>
+      </Reveal>
+      <hr class="section-rule" />
+    </section>
+
+    <!-- USP band (item 4): usp.title, usp.lead, three boxes with a Pink fine-line icon and a label. -->
+    <section aria-labelledby="usp-title" class="mx-auto max-w-[82rem] px-4 pt-[clamp(4.5rem,7.8vw,7rem)] text-center sm:px-6">
+      <Reveal>
+        <h2 id="usp-title" class="heading text-[clamp(3rem,7vw,6.75rem)] leading-none text-balance">
+          24/7 Premium Stuff
+        </h2>
+        <p class="kicker mt-6 text-[clamp(1.1875rem,1.8vw,1.625rem)] leading-snug text-balance text-primary">
+          Entdecke die Vielfalt in unseren Automaten
+        </p>
+        <ul class="mt-14 flex flex-wrap gap-x-[clamp(1.5rem,3.75vw,3.375rem)] gap-y-6 sm:gap-y-10">
+          <li class="usp-box">
+            <svg class="usp-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" />
+              <path d="M12 6.5V12l3.5 2" />
+            </svg>
+            24/7 geöffnet
+          </li>
+          <li class="usp-box">
+            <svg class="usp-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 8h14l-1 13H6z" />
+              <path d="M9 10V6.5a3 3 0 0 1 6 0V10" />
+            </svg>
+            Große Auswahl
+          </li>
+          <li class="usp-box">
+            <svg class="usp-icon" viewBox="0 0 24 28" aria-hidden="true">
+              <path d="M12 26s9-8.2 9-15a9 9 0 0 0-18 0c0 6.8 9 15 9 15z" />
+              <circle cx="12" cy="11" r="3.2" />
+            </svg>
+            Regional
+          </li>
+        </ul>
+      </Reveal>
+      <hr class="section-rule" />
+    </section>
+
+    <!-- What's inside? (item 5, F37): teaser + the five machine types, one carousel. -->
+    <MachineTypes />
 
     <section
       id="standorte"
       ref="mapSection"
       aria-labelledby="standorte-heading"
       tabindex="-1"
-      class="relative mx-auto max-w-6xl scroll-mt-20 px-4 py-16 focus:outline-none"
+      class="mx-auto max-w-6xl scroll-mt-[calc(var(--header-h)_+_1rem)] px-4 py-16 focus:outline-none"
     >
-      <Reveal>
-        <h2 id="standorte-heading" class="text-3xl font-bold uppercase tracking-tight sm:text-4xl">
-          Unsere Standorte
+      <!-- Item 7 (F38): section.locations (Anton), the Pink kicker (Extrabold ≥ 19 px, large-text
+           rule), the draft's double chevron (decorative), section.locations.lead (Bold, ≈ 640 px
+           measure, ui-ux-pro-max "Line Length"); centred like the USP and teaser heads. -->
+      <Reveal class="text-center">
+        <h2 id="standorte-heading" class="heading text-[clamp(3.5rem,7vw,6.75rem)] leading-none text-balance">
+          Find your spot
         </h2>
-        <p class="mt-3 max-w-2xl text-muted-foreground text-pretty sm:text-lg">
-          <strong class="font-semibold text-foreground">Hast du Lust auf Snacks, Drinks and more?</strong>
+        <p class="kicker mt-6 text-[clamp(1.1875rem,1.8vw,1.625rem)] leading-snug text-balance text-primary">
+          Entdecke unsere Automaten-Standorte
+        </p>
+        <svg
+          aria-hidden="true"
+          class="mx-auto mt-5 text-primary"
+          width="44"
+          height="30"
+          viewBox="0 0 44 30"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+        >
+          <path d="M2 2l20 14L42 2" />
+          <path d="M2 12l20 14 20-14" />
+        </svg>
+        <p class="mx-auto mt-5 max-w-[40rem] text-[clamp(1.125rem,1.6vw,1.375rem)] leading-snug font-bold text-pretty">
           Such dir einen Automaten in deiner Nähe aus und schau, ob deine Lieblingssachen verfügbar sind!
         </p>
       </Reveal>
 
-      <!-- F18: from md up map and panel share one height, the viewport minus the 4rem sticky header
-           and 1rem air above and below (svh: stable while mobile browser chrome moves, per
+      <!-- F18: from md up map and panel share one height, the viewport minus the sticky header
+           (--header-h, F36) and 1rem air above and below (svh: stable while mobile browser chrome moves, per
            ui-ux-pro-max "Viewport Units"), so the block fits on screen once scrolled to; 30rem
            floor for short windows, 52rem cap for tall ones. Below md the panel grows with the page. -->
       <!-- amount "some" (F24): on a phone this block is ~2.3 screens tall, so a 20 % threshold left
@@ -431,13 +383,13 @@ let sectionSmokeSeen = false
         <div class="relative md:col-span-3">
           <a
             href="#machine-search"
-            class="sr-only rounded-lg bg-primary font-semibold text-primary-foreground focus:not-sr-only focus:absolute focus:top-3 focus:right-3 focus:z-10 focus:px-4 focus:py-3"
+            class="sr-only rounded-full bg-primary text-[1.1875rem] font-extrabold text-primary-foreground focus:not-sr-only focus:absolute focus:top-5 focus:right-5 focus:z-10 focus:px-5 focus:py-2.5"
             @click.prevent="skipMap"
             >Karte überspringen</a
           >
           <div
             ref="mapWrap"
-            class="relative isolate h-80 scroll-mt-20 overflow-hidden rounded-xl border border-border sm:h-96 md:h-[clamp(30rem,calc(100svh-6rem),52rem)]"
+            class="relative isolate h-80 scroll-mt-[calc(var(--header-h)_+_1rem)] overflow-hidden rounded-card border border-edge sm:h-96 md:h-[clamp(30rem,calc(100svh_-_var(--header-h)_-_2rem),52rem)]"
           >
             <MachineMap
               :locations="locations"
@@ -448,7 +400,7 @@ let sectionSmokeSeen = false
             />
           </div>
         </div>
-        <div class="md:col-span-2 md:h-[clamp(30rem,calc(100svh-6rem),52rem)]">
+        <div class="md:col-span-2 md:h-[clamp(30rem,calc(100svh_-_var(--header-h)_-_2rem),52rem)]">
           <InventoryPanel
             :locations="locations"
             :status="status"
@@ -461,8 +413,52 @@ let sectionSmokeSeen = false
           />
         </div>
       </Reveal>
-      <!-- F22 section smoke reveal: last child, absolute over the section (relative), gone on done. -->
-      <SmokeIntro v-if="sectionSmoke" section :hold="smokeHold" @done="sectionSmoke = false" />
     </section>
   </div>
 </template>
+
+<style scoped>
+@reference "../assets/main.css";
+
+/* Word slider type (§4.3: the word ≈ 19vw, max ≈ 280 px, never wider than the viewport at 320 px).
+   Below sm the word is sized from the width that is left beside the two 44 px arrows instead,
+   which is larger than 19vw there and still fits at 320 px; lead and tail keep the draft's ratio
+   to it (≈ 0.34 / 0.37). */
+.slider-word {
+  font-size: calc((100vw - 9rem) / 2.7);
+}
+@media (min-width: 40rem) {
+  .slider-word {
+    font-size: min(19vw, 17.5rem);
+  }
+}
+.slider-lead {
+  font-size: clamp(2rem, 6vw, 6rem);
+}
+.slider-tail {
+  font-size: clamp(2.25rem, 7vw, 6.5rem);
+}
+/* slider.prev / slider.next: ≥ 44 px, the draft's filled triangles; Pink on hover (non-text,
+   4.1:1 on the page). */
+.slider-arrow {
+  @apply grid size-11 place-items-center rounded-full text-foreground transition-colors duration-200 hover:text-primary sm:size-12;
+}
+.slider-arrow svg {
+  @apply h-[1.375rem] w-auto sm:h-[1.875rem];
+}
+
+/* USP boxes (draft: #142034 = --card, 45 px radius). Pink line icons on the card 3.8:1 (non-text). */
+.usp-box {
+  @apply flex flex-[1_1_16.25rem] flex-col items-center gap-[1.375rem] rounded-card bg-card px-6 py-9 text-[clamp(1.25rem,1.8vw,1.625rem)] leading-snug font-bold tracking-[0.08em] sm:py-11;
+}
+.usp-icon {
+  @apply size-[3.25rem] fill-none stroke-primary stroke-[1.5];
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Section rule (draft): a plain 1 px Off White line inside the content width. */
+.section-rule {
+  @apply mt-[clamp(4.5rem,8.3vw,7.5rem)] border-0 border-t border-foreground;
+}
+</style>

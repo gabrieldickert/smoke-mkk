@@ -15,8 +15,13 @@ record VendonProduct(
     [property: JsonPropertyName("type")] string? Type,
     [property: JsonPropertyName("name")] string? Name,
     [property: JsonPropertyName("amount")] int Amount,
+    [property: JsonPropertyName("amount_max")] int? AmountMax,
     [property: JsonPropertyName("selections")] List<VendonSelection>? Selections);
 record VendonSelection([property: JsonPropertyName("price")] decimal? Price);   // EUR: 10 = 10,00 €, 2.5 = 2,50 €
+
+// docs/PLAN.md §4.2 "Stock traffic light" (B12): what visitors see instead of a stock count. Declaration order = sort order.
+// Unknown (B13, "Stale stock"): set per request by the inventory route when the list is older than VENDON_STALE_MINUTES.
+public enum Availability { Available, Low, SoldOut, Unknown }
 
 // docs/PLAN.md §4.2 "Vendon poll" (B8). One loop for the whole fleet: every `interval`, fetch each active machine's stock
 // list from Vendon sequentially and replace its entry in `stock`; the inventory route answers from that dictionary.
@@ -25,7 +30,7 @@ record VendonSelection([property: JsonPropertyName("price")] decimal? Price);   
 // ponytail: 39 calls per pass around the clock; turn VENDON_POLL_SECONDS up if Vendon's quota complains, or fall back to
 // the B7 on-demand proxy (git history, commit "B7").
 class VendonPoller(IServiceScopeFactory scopes, IHttpClientFactory http, ILogger<VendonPoller> log, TimeSpan interval,
-    ConcurrentDictionary<int, InventoryDto> stock) : BackgroundService
+    int lowPercent, ConcurrentDictionary<int, InventoryDto> stock) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -90,7 +95,7 @@ class VendonPoller(IServiceScopeFactory scopes, IHttpClientFactory http, ILogger
                 log.LogWarning("Vendon answered without a result list for machine {MachineId}.", id);
                 return null;
             }
-            return Vendon.Map(products);
+            return Vendon.Map(products, lowPercent);
         }
         catch (Exception e) when ((e is HttpRequestException or TaskCanceledException or JsonException) && !ct.IsCancellationRequested)
         {
@@ -103,21 +108,59 @@ class VendonPoller(IServiceScopeFactory scopes, IHttpClientFactory http, ILogger
 static class Vendon
 {
     // docs/PLAN.md §4.2 "Mapping of result[]". Vendon lists one product under several stock ids and slots on one machine,
-    // so rows are grouped by the cleaned name (ordinal, ignore case): quantity is the sum, price the lowest, productId the
-    // smallest stock_id. A row without a selection price is ignored, as is a bookkeeping row (HiddenPrefixes, B10);
-    // a name with no remaining row is skipped. Sorted by category (enum order), then name.
-    public static List<InventoryItemDto> Map(List<VendonProduct> products) =>
+    // so rows are grouped by the cleaned name (ordinal, ignore case): availability from the summed stock and capacity (B12),
+    // price the lowest, productId the smallest stock_id. A row without a selection price is ignored, as is a bookkeeping
+    // row (HiddenPrefixes, B10); a name with no remaining row is skipped. Sorted by category (enum order), then name.
+    // The counts stay inside this method: only the Availability value leaves the server (B12).
+    public static List<InventoryItemDto> Map(List<VendonProduct> products, int lowPercent) =>
         products
             .Where(p => p.Type == "PRODUCT" && p.Name is not null)
-            .Select(p => (Name: CleanName(p.Name!), p.StockId, p.Amount,
+            .Select(p => (Name: CleanName(p.Name!), p.StockId, p.Amount, p.AmountMax,
                 Prices: (p.Selections ?? []).Select(s => s.Price).OfType<decimal>().ToList()))
             .Where(p => p.Prices.Count > 0 && !HiddenPrefixes.Any(h => p.Name.StartsWith(h, StringComparison.OrdinalIgnoreCase)))
             .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .Select(g => new InventoryItemDto(g.Min(p => p.StockId), g.Key, Categorize(g.Key),
-                Math.Max(0, g.Sum(p => p.Amount)), Math.Max(0, (int)Math.Round(g.SelectMany(p => p.Prices).Min() * 100))))
+                Availability(g.Sum(p => p.Amount), g.Sum(p => p.AmountMax > 0 ? p.AmountMax.Value : 0), lowPercent),
+                Math.Max(0, (int)Math.Round(g.SelectMany(p => p.Prices).Min() * 100))))
             .OrderBy(i => i.Category)
             .ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+    // docs/PLAN.md §4.2 "Stock traffic light" (B12), in this order: nothing left → SoldOut; capacity unknown → Available;
+    // at or below `percent` of capacity → Low (integer maths, exactly at the threshold is Low); else Available (overstock too).
+    // ponytail: the threshold is an env var (STOCK_LOW_PERCENT), not an admin field; the admin field comes with the
+    // rebuild (Pflichtenheft B3).
+    public static Availability Availability(int stock, int capacity, int percent) =>
+        stock <= 0 ? Api.Availability.SoldOut
+        : capacity <= 0 ? Api.Availability.Available
+        : (long)stock * 100 <= (long)capacity * percent ? Api.Availability.Low
+        : Api.Availability.Available;
+
+    // STOCK_LOW_PERCENT: integer 1–99; unset, unparsable or out of range → 45.
+    public static int LowPercent(string? raw) => int.TryParse(raw, out var p) && p is >= 1 and <= 99 ? p : 45;
+
+    // VENDON_STALE_MINUTES (B13): integer 1–1440; unset, unparsable or out of range → 30.
+    public static int StaleMinutes(string? raw) => int.TryParse(raw, out var m) && m is >= 1 and <= 1440 ? m : 30;
+
+    // The Lastenheft's cases (B2/B3) at the default 45 %, checked once at startup — the one runnable check, no test
+    // project (docs/PLAN.md §10). A mismatch throws, so a broken rule never serves a page.
+    public static void CheckAvailability()
+    {
+        (string Case, Availability Actual, Availability Expected)[] cases =
+        [
+            ("max 10 / stock 4", Availability(4, 10, 45), Api.Availability.Low),
+            ("max 10 / stock 0", Availability(0, 10, 45), Api.Availability.SoldOut),
+            ("max 10 / stock 5", Availability(5, 10, 45), Api.Availability.Available),
+            ("max 20 / stock 9", Availability(9, 20, 45), Api.Availability.Low),
+            ("max 10+10 / stock 3+5", Map([Row(1, 3, 10), Row(2, 5, 10)], 45)[0].Availability, Api.Availability.Low),
+            ("no max / stock 3", Map([Row(1, 3, null)], 45)[0].Availability, Api.Availability.Available),
+        ];
+        var failed = cases.Where(c => c.Actual != c.Expected).Select(c => $"{c.Case}: {c.Actual}, expected {c.Expected}").ToList();
+        if (failed.Count > 0) throw new InvalidOperationException("Stock traffic light check failed: " + string.Join("; ", failed));
+
+        static VendonProduct Row(int stockId, int amount, int? amountMax) =>
+            new(stockId, "PRODUCT", "Check", amount, amountMax, [new VendonSelection(1m)]);
+    }
 
     // Vendon name → display name: leading "SM:" and surrounding whitespace removed, inner whitespace runs collapsed.
     public static string CleanName(string raw)

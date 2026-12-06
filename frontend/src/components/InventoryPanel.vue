@@ -5,11 +5,13 @@ import {
   fetchInventory,
   fetchSearch,
   placeName,
+  type Availability,
   type Category,
   type Inventory,
   type Location,
   type SearchHit,
 } from '../api'
+import { track } from '../analytics'
 
 // docs/PLAN.md §4.3 F10 / F15: list of locations while none is selected; once one is, its header,
 // the machine picker (2+ machines) and the picked machine's stock. This list is the text fallback
@@ -26,9 +28,6 @@ const props = defineProps<{
 // locate: the geo.retry button (F27); HomeView runs the CTA's locate(true), without its scroll.
 const emit = defineEmits<{ select: [id: number | null]; locate: [] }>()
 
-// docs/PLAN.md §6: verfügbar (qty > 3) · fast weg (1–3) · ausverkauft (0)
-const LOW_STOCK_MAX = 3
-
 // §6 labels; key order = §5 display order (age-restricted goods first, `Other` last: products no
 // keyword matched, B7).
 const CATEGORY_LABEL: Record<Category, string> = {
@@ -39,6 +38,9 @@ const CATEGORY_LABEL: Record<Category, string> = {
   Snack: 'Snacks',
   Other: 'Sonstiges',
 }
+
+// 1 for a sold-out item, else 0: sort key (sold out last) and the summary's filter.
+const soldOut = (i: { availability: Availability }) => Number(i.availability === 'SoldOut')
 
 // Case- and accent-insensitive key for both searches (place list, F10; detail filter, F32):
 // "schluchtern" finds Schlüchtern.
@@ -63,19 +65,40 @@ watch(
   () => {
     const machines = props.location?.machines ?? []
     machineId.value = (machines.find((m) => hitMachines.value.has(m.id)) ?? machines[0])?.id ?? null
+    // F44: GA4 event (a no-op without consent); the slug only, nothing about the visitor.
+    if (props.location) track('location_opened', { location: props.location.slug })
   },
   { immediate: true },
 )
 // §6 panel.machineFallback: "Automat {n}" (1-based) when a machine has no label.
 const machineLabel = (label: string, index: number) => label || `Automat ${index + 1}`
+// Picker card per kiosk colour (F41): 112×186 WebPs cut from the F37 pictures, on the frame colour
+// the F37 carousel uses for that machine (MachineTypes.vue `frame`, same tokens, same gradient).
+// Any other label (Driving Range, Halfway House, none) gets a neutral Blue card with the label inside.
+const CARD: Record<string, { slug: string; frame: string }> = {
+  Pink: { slug: 'pink', frame: 'var(--primary)' },
+  Gelb: { slug: 'gelb', frame: 'var(--kiosk-yellow)' },
+  Grün: { slug: 'gruen', frame: 'var(--kiosk-green)' },
+  Blau: { slug: 'blau', frame: 'var(--kiosk-blue)' },
+  Bunt: {
+    slug: 'bunt',
+    frame:
+      'linear-gradient(90deg, var(--logo-blue), var(--logo-purple), var(--logo-pink), var(--logo-yellow))',
+  },
+}
+const card = (label: string) => {
+  const c = CARD[label.normalize('NFC')]
+  return c ? { src: `/brand/automat-${c.slug}-thumb.webp`, frame: c.frame } : null
+}
 
-// Photo of the picked machine (F28): §6 panel.photoAlt — "Foto vom Automaten {label} in {place}",
+// Photo of the picked machine (F28; only for machines without a coloured card since F46): §6 panel.photoAlt — "Foto vom Automaten {label} in {place}",
 // without the label part when the machine has none (never the machineFallback text).
 // `photoFailed` hides the <img> for good after an `error`; it resets with every machine change.
 const photoFailed = ref(false)
 const photo = computed(() => {
   const m = props.location?.machines.find((m) => m.id === machineId.value)
-  if (!m?.pictureUrl || !props.location || photoFailed.value) return null
+  // F46: a machine with a coloured F41 card needs no Vendon photo; the others keep it.
+  if (!m?.pictureUrl || !props.location || photoFailed.value || card(m.label)) return null
   const label = m.label ? ` ${m.label}` : ''
   return { url: m.pictureUrl, alt: `Foto vom Automaten${label} in ${placeName(props.location)}` }
 })
@@ -111,10 +134,11 @@ watch(
 onUnmounted(() => {
   controller?.abort()
   clearTimeout(searchTimer)
+  clearTimeout(trackTimer)
   searchController?.abort()
 })
 
-// Within a category, in-stock items first. Array#sort is stable, so the API's name order stays.
+// Within a category, sold-out items last (§4.3). Array#sort is stable, so the API's name order stays.
 // The F32 filter narrows the items; groups left empty vanish. `summary` below counts unfiltered.
 const groups = computed(() => {
   const q = fold(filter.value)
@@ -125,18 +149,26 @@ const groups = computed(() => {
       label: CATEGORY_LABEL[category],
       items: items
         .filter((i) => i.category === category)
-        .sort((a, b) => Number(b.quantity > 0) - Number(a.quantity > 0)),
+        .sort((a, b) => soldOut(a) - soldOut(b)),
     }))
     .filter((g) => g.items.length)
 })
 
-// §6 panel.summary (F30: product count only): n = items with quantity > 0; singular 1 Produkt.
+// §6 panel.summary (F30: product count only): n = items not SoldOut (F39); singular 1 Produkt.
 // The same string feeds the visible line and the status line (one atomic contextual message,
 // ui-ux-pro-max "Contextual Live Badge Updates").
 const summary = computed(() => {
-  const products = (inventory.value?.items ?? []).filter((i) => i.quantity > 0).length
+  const products = (inventory.value?.items ?? []).filter((i) => !soldOut(i)).length
   return `${products} ${products === 1 ? 'Produkt' : 'Produkte'} im Automaten`
 })
+
+// §6 panel.stale (B13/F48): the server sends every item as Unknown once the list is older than
+// VENDON_STALE_MINUTES. Names, prices and the filter stay; the rows lose their traffic light.
+const stale = computed(
+  () =>
+    !!inventory.value?.items.length &&
+    inventory.value.items.every((i) => i.availability === 'Unknown'),
+)
 
 // §6 panel.updatedAt, no seconds.
 const updatedAt = computed(() =>
@@ -177,6 +209,15 @@ watch(query, (q) => {
       /* ignored: place matches still show */
     }
   }, 250)
+})
+
+// F44: GA4 `search` event once the query has rested for 1 s with ≥ 2 characters — the number of
+// list rows only, never the query. A no-op without consent.
+let trackTimer: ReturnType<typeof setTimeout> | undefined
+watch(query, (q) => {
+  clearTimeout(trackTimer)
+  if (fold(q).length >= 2)
+    trackTimer = setTimeout(() => track('search', { result_count: filtered.value.length }), 1000)
 })
 
 // Union of place matches and locations with a machine in the hits, in the usual order. With a
@@ -262,7 +303,9 @@ const announcement = computed(() => {
   if (state.value === 'error') return "Der Bestand lädt gerade nicht. Versuch's gleich noch mal."
   if (state.value !== 'ready' || !inventory.value) return ''
   if (!inventory.value.items.length) return 'Für diesen Automaten ist noch kein Bestand hinterlegt.'
-  return `${placeName(props.location)} · ${summary.value}`
+  return [placeName(props.location), summary.value, stale.value && 'Bestand derzeit unbekannt']
+    .filter(Boolean)
+    .join(' · ')
 })
 
 const address = (l: Location) =>
@@ -321,19 +364,24 @@ function buttonRef(el: unknown, id: number) {
   nextTick(() => el.focus({ preventScroll: true }))
 }
 
-function stock(quantity: number) {
-  if (quantity === 0)
-    return { label: 'ausverkauft', text: 'text-destructive-foreground', dot: 'bg-destructive' }
-  if (quantity <= LOW_STOCK_MAX) return { label: 'fast weg', text: 'text-warning', dot: 'bg-warning' }
-  return { label: 'verfügbar', text: 'text-success', dot: 'bg-success' }
+// §6 stock.* traffic light (B12/F39), mapped 1:1 from `availability`; the server decides, the
+// browser never sees a count. Dot plus word, never colour alone (ui-ux-pro-max "Color Only").
+// Words on --background #12182a (the panel since F38): success 10.1:1, warning 10.6:1,
+// destructive-foreground 6.6:1. Unknown (B13) has no badge: the row shows none, the panel one
+// muted panel.stale line instead.
+const STOCK: Record<Exclude<Availability, 'Unknown'>, { label: string; text: string; dot: string }> = {
+  Available: { label: 'verfügbar', text: 'text-success', dot: 'bg-success' },
+  Low: { label: 'nur noch wenige', text: 'text-warning', dot: 'bg-warning' },
+  SoldOut: { label: 'ausverkauft', text: 'text-destructive-foreground', dot: 'bg-destructive' },
 }
 
 const price = (cents: number) =>
   (cents / 100).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
 
-// §6 geo.nearest badge; white on primary 5.7:1.
+// §6 geo.nearest badge. Small text, so not on a Pink fill (§4.3 CI contrast rule): Off White on a
+// faint Pink wash with a Pink border; the outlined machine-count pill next to it has no wash.
 const badge =
-  'inline-flex shrink-0 items-center rounded-full bg-primary px-2 py-0.5 text-xs font-semibold text-primary-foreground'
+  'inline-flex shrink-0 items-center rounded-full border border-primary bg-primary/15 px-2 py-0.5 text-xs font-bold text-foreground'
 const muted = 'inline-flex shrink-0 items-center rounded-full border border-border px-2 py-0.5 text-xs font-medium text-muted-foreground'
 // F16/F17: md:pr-3 keeps prices ~12 px off the desktop scrollbar (phones have overlay scrollbars
 // and keep symmetric sides); a stable gutter stops the content jumping when the list starts or
@@ -344,9 +392,11 @@ const scrollBox =
 </script>
 
 <template>
+  <!-- F38 (§4.3 item 7): an outlined box, 2 px Off White, 45 px radius, the page background
+       inside (no card fill), so every contrast below is measured on --background #12182a. -->
   <div
     ref="panel"
-    class="relative flex h-full flex-col overflow-hidden rounded-xl border border-border bg-card p-5 text-card-foreground"
+    class="relative flex h-full flex-col overflow-hidden rounded-card border-2 border-foreground bg-background px-6 pt-6 pb-7 text-foreground md:px-7"
   >
     <p role="status" class="sr-only">{{ announcement }}</p>
     <!-- List ↔ detail and location ↔ location cross-fade: arrive decelerating, leave accelerating
@@ -363,7 +413,7 @@ const scrollBox =
           <button
             id="panel-back"
             type="button"
-            class="-mt-2 -ml-2 inline-flex min-h-11 w-fit cursor-pointer items-center gap-1 rounded-lg px-2 text-sm font-semibold text-muted-foreground transition-colors duration-200 hover:bg-muted hover:text-foreground"
+            class="-mt-2 -ml-2 inline-flex min-h-11 w-fit cursor-pointer items-center gap-1 rounded-full px-3 text-sm font-extrabold text-muted-foreground transition-colors duration-200 hover:bg-muted hover:text-foreground"
             @click="back"
           >
             <svg
@@ -371,7 +421,7 @@ const scrollBox =
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              stroke-width="2"
+              stroke-width="1.5"
               stroke-linecap="round"
               stroke-linejoin="round"
               aria-hidden="true"
@@ -381,7 +431,7 @@ const scrollBox =
             Alle Automaten
           </button>
           <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h3 id="panel-location" :ref="headingRef" tabindex="-1" class="rounded-md text-2xl font-bold">
+            <h3 id="panel-location" :ref="headingRef" tabindex="-1" class="heading rounded-md text-3xl">
               {{ placeName(location) }}
             </h3>
             <span v-if="location.id === nearestId" :class="badge">Am nächsten</span>
@@ -396,7 +446,7 @@ const scrollBox =
               target="_blank"
               rel="noopener"
               aria-describedby="panel-location"
-              class="-mr-1 inline-flex min-h-11 items-center gap-1.5 rounded-lg px-1 font-semibold text-secondary transition-colors duration-200 hover:text-foreground"
+              class="-mr-2 inline-flex min-h-11 items-center gap-1.5 rounded-full px-2 font-extrabold text-secondary transition-colors duration-200 hover:text-foreground"
             >
               Route
               <svg
@@ -404,7 +454,7 @@ const scrollBox =
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="2"
+                stroke-width="1.5"
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 aria-hidden="true"
@@ -414,20 +464,64 @@ const scrollBox =
             </a>
           </div>
 
-          <!-- Machine picker (§4.3 F15), only at 2+ machines: native radios, so Tab enters the group
-               at the checked machine and the arrow keys switch (and load) machines. Pills per the
-               ui-ux-pro-max compact-control rules: ≥ 44 px, 8 px gaps, one line each, selected state
-               as a filled pill (fill + contrast, not hue alone), the site's focus ring on the pill. -->
+          <!-- Machine picker (§4.3 F15; F41 machine cards), only at 2+ machines: native radios, so
+               Tab enters the group at the checked machine and the arrow keys switch (and load)
+               machines. One row of tiles (flex, no wrap; each shrinks to fit, 44 px – 4.75 rem): a
+               card in the machine's F37 frame colour with its picture (alt="" — the label below is
+               the radio's accessible name), or a neutral Blue card (--muted #262e63, Off White label
+               inside 10.8:1) for machines without a kiosk colour. Cards keep full colour. Selected =
+               3 px Off White ring at a 2 px offset + an Off White check badge with a page-coloured
+               rim (ui-ux-pro-max "Color Only": shape, not hue; the rim keeps it apart from the Gelb
+               card); hover = 2 px Off White ring at 50 %; the site's Pink focus ring around the
+               tile, just outside the selection ring. -->
           <fieldset v-if="location.machines.length > 1" class="mt-2">
-            <legend class="text-sm font-semibold">Welcher Automat?</legend>
-            <div class="mt-1.5 flex flex-wrap gap-2">
+            <legend class="text-sm font-bold">Welcher Automat?</legend>
+            <div class="mt-2.5 flex gap-2.5">
               <label
                 v-for="(m, i) in location.machines"
                 :key="m.id"
-                class="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-full border border-border px-4 text-sm font-semibold whitespace-nowrap text-foreground transition-colors duration-200 hover:bg-muted has-checked:border-primary has-checked:bg-primary has-checked:text-primary-foreground has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring"
+                class="group flex max-w-[4.75rem] min-w-11 flex-1 basis-0 cursor-pointer flex-col items-center gap-1.5 rounded-[0.875rem] text-center text-[0.8125rem] leading-tight font-extrabold break-words text-foreground has-focus-visible:outline-2 has-focus-visible:outline-offset-[5px] has-focus-visible:outline-ring"
               >
                 <input v-model="machineId" type="radio" name="machine" :value="m.id" class="sr-only" />
-                {{ machineLabel(m.label, i) }}
+                <span
+                  :class="[
+                    'relative flex w-full rounded-[0.875rem] ring-offset-2 ring-offset-background transition-shadow duration-200',
+                    machineId === m.id
+                      ? 'ring-3 ring-foreground'
+                      : 'group-hover:ring-2 group-hover:ring-foreground/50',
+                    card(m.label)
+                      ? 'px-[14.6%] pt-[12.8%] pb-[9.9%]'
+                      : 'min-h-11 items-center justify-center bg-muted px-1.5 py-2',
+                  ]"
+                  :style="card(m.label) ? { background: card(m.label)!.frame } : undefined"
+                >
+                  <img
+                    v-if="card(m.label)"
+                    :src="card(m.label)!.src"
+                    alt=""
+                    width="112"
+                    height="186"
+                    decoding="async"
+                    class="h-auto w-full"
+                  />
+                  <span v-else class="min-w-0 max-w-full">{{ machineLabel(m.label, i) }}</span>
+                  <svg
+                    v-if="machineId === m.id"
+                    class="absolute -top-2 -right-2 size-5 rounded-full bg-foreground p-0.5 text-background ring-2 ring-background"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="3.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.5 10 17.5 19 7" />
+                  </svg>
+                </span>
+                <span v-if="card(m.label)" class="min-w-0 max-w-full">{{
+                  machineLabel(m.label, i)
+                }}</span>
               </label>
             </div>
           </fieldset>
@@ -454,14 +548,14 @@ const scrollBox =
                 decoding="async"
                 width="1500"
                 height="2000"
-                class="mt-3 aspect-[3/4] h-48 w-auto shrink-0 self-start rounded-lg border border-border/60 bg-muted object-cover"
+                class="mt-3 aspect-[3/4] h-48 w-auto shrink-0 self-start rounded-3xl border border-edge bg-muted object-cover"
                 @error="photoFailed = true"
               />
               <!-- F32 filter field: same look and ≥ 44 px as the list's search field (ui-ux-pro-max
                    "Input Labels": visible label, placeholder only as an example). Always present in
                    the detail view, so the stock below neither jumps nor loses the field while a
                    machine loads. -->
-              <label for="panel-search" class="mt-3 block text-sm font-semibold">
+              <label for="panel-search" class="mt-3 block text-sm font-bold">
                 Produkt in diesem Automaten
               </label>
               <input
@@ -471,7 +565,7 @@ const scrollBox =
                 placeholder="z. B. Red Bull"
                 autocomplete="off"
                 enterkeyhint="search"
-                class="mt-1 min-h-11 w-full rounded-lg border border-input bg-background px-3 text-base text-foreground placeholder:text-muted-foreground"
+                class="mt-1 min-h-11 w-full rounded-full border-2 border-primary bg-background px-4 text-base text-foreground placeholder:text-muted-foreground"
               />
               <div
                 v-if="state === 'ready' && inventory?.items.length"
@@ -479,6 +573,10 @@ const scrollBox =
               >
                 <p>{{ summary }}</p>
                 <p v-if="updatedAt">Stand: {{ updatedAt }}</p>
+                <!-- §6 panel.stale (F48): muted like the Stand line it qualifies, not an error
+                     colour (the list is still useful); text, not an icon; bold so it is not missed.
+                     muted-foreground on the page background 7.1:1. -->
+                <p v-if="stale" class="font-bold">Bestand derzeit unbekannt</p>
               </div>
 
               <div :class="scrollBox" :aria-busy="state === 'loading'">
@@ -486,7 +584,7 @@ const scrollBox =
                   Der Bestand lädt gerade nicht. Versuch's gleich noch mal.
                 </p>
                 <ul v-else-if="state === 'loading'" class="space-y-2 pt-2" aria-hidden="true">
-                  <li v-for="n in 6" :key="n" class="h-12 animate-pulse rounded-lg bg-muted" />
+                  <li v-for="n in 6" :key="n" class="h-12 animate-pulse rounded-2xl bg-muted" />
                 </ul>
                 <template v-else-if="inventory">
                   <p v-if="!inventory.items.length" class="pt-2 text-muted-foreground">
@@ -505,7 +603,7 @@ const scrollBox =
                          hairline stays on unstuck too: a plain group rule, the same line as the rows'
                          dividers, and no browser-specific "stuck" query. -->
                     <h4
-                      class="sticky top-0 z-10 mb-1 border-b border-border/60 bg-card py-1.5 text-xs font-semibold uppercase tracking-[0.2em] text-muted-foreground md:-mr-3 md:pr-3"
+                      class="kicker sticky top-0 z-10 mb-1 border-b border-border/60 bg-background py-1.5 text-xs text-muted-foreground md:-mr-3 md:pr-3"
                     >
                       {{ group.label }}
                     </h4>
@@ -518,35 +616,32 @@ const scrollBox =
                         :transition="{ duration: 0.25, delay: reduceMotion ? 0 : index * 0.04 }"
                         :class="[
                           'flex items-start gap-3 py-1.5',
-                          item.quantity === 0 && 'text-muted-foreground',
+                          item.availability === 'SoldOut' && 'text-muted-foreground',
                         ]"
                       >
                         <!-- Text row (B7/F29, no product images): the name column shrinks (min-w-0) and
                              wraps, the price is shrink-0 + nowrap, so a long name never pushes it off
-                             its line (ui-ux-pro-max "Compact label layout"). The stock badge and the
-                             quantity are each one unbreakable unit ("Compact Label Overflow"). Sold out
-                             = the whole row muted, no strike-through; muted-foreground on card 6.4:1. -->
+                             its line (ui-ux-pro-max "Compact label layout"). The stock badge (dot +
+                             §6 stock.* word, no count since F39) is one unbreakable unit ("Compact
+                             Label Overflow"). Sold out = the whole row muted and sorted last, no
+                             strike-through; muted-foreground on the page background 7.1:1. -->
                         <span class="min-w-0 flex-1">
                           <span class="block font-medium leading-snug break-words">{{ item.name }}</span>
-                          <span class="mt-0.5 flex flex-wrap items-center gap-x-2 text-sm leading-snug">
+                          <span
+                            v-if="item.availability !== 'Unknown'"
+                            :class="[
+                              'mt-0.5 flex w-fit items-center gap-1.5 text-sm leading-snug whitespace-nowrap',
+                              STOCK[item.availability].text,
+                            ]"
+                          >
                             <span
-                              :class="[
-                                'inline-flex items-center gap-1.5 whitespace-nowrap',
-                                stock(item.quantity).text,
-                              ]"
-                            >
-                              <span
-                                :class="['size-2 rounded-full', stock(item.quantity).dot]"
-                                aria-hidden="true"
-                              />
-                              {{ stock(item.quantity).label }}
-                            </span>
-                            <span class="whitespace-nowrap text-muted-foreground tabular-nums"
-                              >{{ item.quantity }} Stück</span
-                            >
+                              :class="['size-2 shrink-0 rounded-full', STOCK[item.availability].dot]"
+                              aria-hidden="true"
+                            />
+                            {{ STOCK[item.availability].label }}
                           </span>
                         </span>
-                        <span class="shrink-0 font-semibold leading-snug whitespace-nowrap tabular-nums">{{
+                        <span class="shrink-0 font-bold leading-snug whitespace-nowrap tabular-nums">{{
                           price(item.priceCents)
                         }}</span>
                       </motion.li>
@@ -562,14 +657,16 @@ const scrollBox =
           <!-- Same small uppercase label the old panel title had: the section's h2 sits right above,
                so the panel heading stays quiet; in the detail view the location name is the h3.
                §6 panel.title: the fixed total of locations, not the search matches (F26). -->
-          <h3 class="text-sm font-semibold uppercase tracking-[0.2em] text-secondary">
+          <!-- F38: panel.title as the Pink kicker, Extrabold 26 px (large-text rule: Pink 4.1:1 on
+               the page background needs ≥ 18.7 px bold). -->
+          <h3 class="kicker text-[1.625rem] leading-tight text-primary">
             {{ status === 'ready' ? `Alle ${locations.length} Standorte` : 'Alle Standorte' }}
           </h3>
           <template v-if="status !== 'error'">
             <p class="mt-2 text-muted-foreground">
               Such dir einen Automaten aus. Hier steht dann, was drin ist.
             </p>
-            <label for="machine-search" class="mt-3 block text-sm font-semibold">
+            <label for="machine-search" class="mt-4 block text-[1.375rem] leading-snug font-bold">
               PLZ, Ort oder Produkt
             </label>
             <!-- text-base: 16 px keeps iOS from zooming into the field. -->
@@ -581,23 +678,23 @@ const scrollBox =
               placeholder="z. B. 63607, Wächtersbach oder Elfbar"
               autocomplete="off"
               enterkeyhint="search"
-              class="mt-1 min-h-11 w-full rounded-lg border border-input bg-background px-3 text-base text-foreground placeholder:text-muted-foreground"
+              class="mt-1 min-h-11 w-full rounded-full border-2 border-primary bg-background px-4 text-base text-foreground placeholder:text-muted-foreground"
             />
             <!-- One small muted block under the field (F24): the visible search.count, then the
                  location feedback, each only when it applies; the list simply starts below it.
-                 muted-foreground on card 6.4:1. -->
+                 muted-foreground on the page background 7.1:1. -->
             <p
               v-if="(count && filtered.length) || geoLine"
               class="mt-1.5 text-sm text-muted-foreground tabular-nums"
             >
               <span v-if="count && filtered.length" class="block">{{ count }}</span>
               <!-- The retry button's 44 px hit area comes from min-h-11; -my-3 takes it back out of
-                   the 20 px line, so the line stays compact. secondary on card 6.1:1. -->
+                   the 20 px line, so the line stays compact. secondary on the page background 5.0:1. -->
               <span v-if="geoLine" class="block"
                 >{{ geoLine }}<template v-if="showRetry"
                   >{{ ' ' }}<button
                     type="button"
-                    class="-my-3 inline-flex min-h-11 cursor-pointer items-center rounded-md px-1 font-semibold text-secondary underline-offset-2 hover:underline"
+                    class="-my-3 inline-flex min-h-11 cursor-pointer items-center rounded-full px-2 font-extrabold text-secondary underline-offset-2 hover:underline"
                     @click="retry"
                   >
                     Nochmal versuchen
@@ -612,7 +709,7 @@ const scrollBox =
               Die Standorte konnten nicht geladen werden.
             </p>
             <ul v-else-if="status === 'loading'" class="space-y-1" aria-hidden="true">
-              <li v-for="n in 6" :key="n" class="h-14 animate-pulse rounded-lg bg-muted" />
+              <li v-for="n in 6" :key="n" class="h-14 animate-pulse rounded-2xl bg-muted" />
             </ul>
             <p v-else-if="!filtered.length" class="px-3 py-2 text-muted-foreground">
               Da steht noch keiner. Schau auf der Karte, welcher Automat am nächsten ist.
@@ -622,12 +719,12 @@ const scrollBox =
                 <button
                   :ref="(el) => buttonRef(el, l.id)"
                   type="button"
-                  class="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-200 hover:bg-muted focus-visible:-outline-offset-2"
+                  class="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-2 text-left transition-colors duration-200 hover:bg-muted focus-visible:-outline-offset-2"
                   @click="choose(l.id)"
                 >
                   <span class="min-w-0 flex-1">
                     <span class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span class="font-semibold">{{ placeName(l) }}</span>
+                      <span class="text-[1.3125rem] leading-snug font-bold">{{ placeName(l) }}</span>
                       <!-- §6 location.machineCount, only at 2+; outlined, so it reads as a fact and
                            the filled "Am nächsten" badge stays the one that stands out. -->
                       <span v-if="l.machines.length > 1" :class="muted"
@@ -635,22 +732,22 @@ const scrollBox =
                       >
                       <span v-if="l.id === nearestId" :class="badge">Am nächsten</span>
                     </span>
-                    <span class="block text-sm text-muted-foreground">{{ address(l) }}</span>
+                    <span class="block text-base text-muted-foreground">{{ address(l) }}</span>
                     <!-- F31: the matching products of a row that is here only because of a product
                          hit; one line, ellipsis, the full list in `title` (ui-ux-pro-max "Truncation":
-                         ellipsis plus a way to the full text). muted-foreground on card 6.4:1.
+                         ellipsis plus a way to the full text). muted-foreground on the page background 7.1:1.
                          contain-inline-size: the nowrap text must not count towards the panel's
                          min-content width, or the phone grid column grows past the viewport. -->
                     <span
                       v-if="productsLine(l)"
-                      class="block truncate text-sm text-muted-foreground contain-inline-size"
+                      class="block truncate text-base text-muted-foreground contain-inline-size"
                       :title="productsLine(l)"
                       >{{ productsLine(l) }}</span
                     >
                   </span>
                   <span
                     v-if="distance(l.id)"
-                    class="shrink-0 text-sm whitespace-nowrap text-muted-foreground tabular-nums"
+                    class="shrink-0 text-base whitespace-nowrap text-muted-foreground tabular-nums"
                     >{{ distance(l.id) }}</span
                   >
                   <svg
@@ -658,7 +755,7 @@ const scrollBox =
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    stroke-width="2"
+                    stroke-width="1.5"
                     stroke-linecap="round"
                     stroke-linejoin="round"
                     aria-hidden="true"

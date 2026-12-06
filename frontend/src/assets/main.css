@@ -3,14 +3,40 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Space Grotesk, variable 300–700, latin subset (covers German, €, ·, –). OFL: /fonts/OFL.txt.
-   Source: fontsource CDN (space-grotesk:vf, latin-wght-normal). */
+/* Corporate identity fonts (docs/PLAN.md §4.3 "Corporate identity", F34), self-hosted: no request
+   to any font host. Latin subset (covers German, €, ·, –). Files from the npm packages
+   @fontsource/anton and @fontsource-variable/figtree (copied, not installed). OFL texts next to
+   them: /fonts/OFL-Anton.txt, /fonts/OFL-Figtree.txt.
+   Anton: headings only, one weight (400): the `heading` utility below turns off faux bold.
+   Figtree (variable 300–900) stands in for Proxima Nova until the owner has a self-hostable web
+   licence: then swap this one @font-face (§10).
+   Modak (F36, §4.3 "Website draft"): the CI's decorative face, only for the footer's decorative
+   words; from @fontsource/modak (npm pack, copied, not installed), OFL text in /fonts/OFL-Modak.txt.
+   Not preloaded: it is decorative and far below the fold. */
 @font-face {
-  font-family: "Space Grotesk";
+  font-family: "Anton";
   font-style: normal;
   font-display: swap;
-  font-weight: 300 700;
-  src: url("/fonts/space-grotesk-latin-wght.woff2") format("woff2");
+  font-weight: 400;
+  src: url("/fonts/anton-latin-400.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Figtree";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 900;
+  src: url("/fonts/figtree-latin-wght.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Modak";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/fonts/modak-latin-400.woff2") format("woff2");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
     U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
@@ -18,12 +44,23 @@
 /*
  * Inspira "Other TailwindCSS Kit" token block. The only place colours live.
  * :root keeps Inspira's light values (never shown: <html class="dark"> is permanent).
- * .dark carries the SMOKE neon palette, from ui-ux-pro-max colour result "Gaming"
- * (neon purple + rose on #0F0F23), tuned to the logo (violet -> pink -> peach).
- * Contrast (WCAG): foreground/background 15.3:1, foreground/card 13.4:1,
- * muted-foreground/card 6.4:1, secondary/card 6.1:1, white/primary 5.7:1,
- * black/accent 5.7:1, success/card 9.5:1, warning/card 9.9:1, destructive-foreground/card 6.1:1.
- * Rose (--accent) is a fill only (4.49:1 as text on card).
+ * .dark carries the owner's corporate identity (CI sheet 2026-11-30, docs/PLAN.md §4.3
+ * "Corporate identity", F34). Fixed by the CI: Dark Purple #12101E, Dark Blue #161A31,
+ * Blue #262E63, Off White #EDECEC; logo gradient Light Blue #6D88C2 → Purple #655C9F →
+ * Pink #C4518F → Yellow #F0BB4A. Derived here (ui-ux-pro-max color-dark-mode,
+ * color-accessible-pairs): card, muted text, map tint, marker fills.
+ * Website draft (F36, docs/PLAN.md §4.3 "Website draft", owner 2026-12-06): page #12182A (was
+ * Dark Purple), boxes #142034, header/footer bar #0E0F18, hero gradient #1B1A26 → #1A2040 →
+ * #1C2244, the footer's decorative Modak words #191824.
+ * Contrast (WCAG, re-measured F36): foreground/background 15.0:1, foreground/card 13.9:1,
+ * foreground/bar 16.2:1, foreground/hero bottom 13.1:1; muted-foreground/background 7.1:1,
+ * /card 6.6:1, /bar 7.7:1, /Blue 5.1:1; secondary (Light Blue)/card 4.6:1, /background 5.0:1;
+ * Pink/background 4.1:1, /bar 4.5:1, /hero top 4.0:1, /card 3.8:1 (all large text or non-text
+ * only); Off White on a Pink fill 3.6:1 and dark purple on a Pink fill 4.4:1 (large text only:
+ * the hero CTA is Extrabold ≥ 22 px, the Kontakt pill Anton ≥ 24 px).
+ * success/card 9.5:1, warning/card 9.9:1, destructive-foreground/card 6.2:1.
+ * Pink as text: large only (≥ 24 px Anton / ≥ 18.66 px bold), on background, bar or the hero,
+ * never on card or Blue. Purple (--logo-purple) never carries text.
  */
 :root {
   --card: oklch(1 0 0);
@@ -49,37 +86,57 @@
 }
 
 .dark {
-  --background: #0f0f23;
-  --foreground: #e2e8f0;
-  --card: #1e1c35;
-  --card-foreground: #e2e8f0;
-  --popover: #1e1c35;
-  --popover-foreground: #e2e8f0;
-  --primary: #7c3aed;
-  --primary-foreground: #ffffff;
-  --secondary: #a78bfa;
-  --secondary-foreground: #0f172a;
-  --muted: #27273b;
-  --muted-foreground: #94a3b8;
-  --accent: #f43f5e;
-  --accent-foreground: #000000;
+  /* CI base */
+  --background: #12182a; /* the draft's page (F36; was Dark Purple #12101E) */
+  --foreground: #edecec; /* Off White */
+  --card: #142034; /* the draft's boxes (F36; was #1B1D30) */
+  --card-foreground: #edecec;
+  --card-edge: rgb(237 236 236 / 0.1); /* Off White at 10 %: the boxes' 1 px edge */
+  --popover: #142034;
+  --bar: #0e0f18; /* header and footer (F36) */
+  --hero-top: #1b1a26; /* hero gradient (F36) */
+  --hero-mid: #1a2040;
+  --hero-bottom: #1c2244;
+  --decor: #191824; /* the footer's decorative Modak words: deliberately faint, aria-hidden */
+  --speck: #865bad; /* the slider's decorative specks, sampled from the draft (a lighter Purple) */
+  /* What's-inside carousel (F37, §4.3 "Website draft" 5): kiosk colours from the CI sheet for the
+     machine slides (leads ≥ 3:1 at their large size on the page: green 7.8:1, yellow 14.0:1; the
+     blue lead uses --logo-blue, 5.0:1, the kiosk blue is the frame only, 3.6:1 non-text), the
+     faint wordmark silhouette, and the dark glass the screen icons sit on. */
+  --kiosk-green: #61c232;
+  --kiosk-blue: #476ebf;
+  --kiosk-yellow: #ebed2b;
+  --wordmark: #131f34;
+  --machine-glass: rgb(10 10 12 / 0.92);
+  --popover-foreground: #edecec;
+  /* CI logo gradient */
+  --logo-blue: #6d88c2;
+  --logo-purple: #655c9f;
+  --logo-pink: #c4518f;
+  --logo-yellow: #f0bb4a;
+  --primary: var(--logo-pink);
+  --primary-foreground: #12101e; /* 4.4:1 (Off White would be 3.6:1): large text only */
+  --secondary: var(--logo-blue);
+  --secondary-foreground: #12101e;
+  --muted: #262e63; /* Blue: hover and skeleton fills */
+  --muted-foreground: #a4a4aa; /* Off White at 65 % over --card */
+  --accent: var(--logo-yellow);
+  --accent-foreground: #12101e;
   --destructive: #ef4444;
   --destructive-foreground: #fb7185;
-  --border: #3b2a6b;
-  --input: #3b2a6b;
-  --ring: #a78bfa;
+  --border: #262e63; /* Blue */
+  --input: #262e63;
+  --ring: var(--logo-pink); /* 4.4:1 on background, 3.9:1 on card (non-text ≥ 3:1) */
   --success: #4ade80;
   --warning: #fbbf24;
-  --spotlight: rgb(124 58 237 / 0.35);
-  --glow: rgb(167 139 250 / 0.45);
-  --map-tint: #3b2a6b;
-  /* Map pins on the lighter map (F18, docs/PLAN.md §4.3): deep brand shades, measured against the
-     land #9389b0: --marker 3.26:1, --marker-selected 3.26:1 (non-text UI ≥ 3:1). The neon look
-     comes from the glow in the bright brand hue, not from the fill. */
-  --marker: #4e09ae;
-  --marker-selected: #7f0a28;
-  --marker-glow: color-mix(in srgb, var(--primary) 80%, transparent);
-  --marker-selected-glow: color-mix(in srgb, var(--accent) 80%, transparent);
+  --glow: rgb(196 81 143 / 0.45); /* Pink: map tooltips, age gate */
+  --map-tint: #262e63; /* Blue, mix-blend-mode: color over the grey tiles */
+  /* Map pins on the lighter map (F18 rules, F34 colours): deep fills ≥ 3:1 against the blue-grey
+     land (measured values in the .map-brand comment below); the bright CI hue is in the glow. */
+  --marker: #262e63; /* Blue */
+  --marker-selected: #6b2b4e; /* Pink, darkened until ≥ 3:1 on the land */
+  --marker-glow: color-mix(in srgb, var(--logo-blue) 80%, transparent);
+  --marker-selected-glow: color-mix(in srgb, var(--logo-pink) 80%, transparent);
 }
 
 @theme inline {
@@ -107,34 +164,52 @@
   --color-glow: var(--glow);
   --color-marker: var(--marker);
   --color-marker-selected: var(--marker-selected);
+  --color-edge: var(--card-edge);
+  --color-bar: var(--bar);
+  --color-decor: var(--decor);
+  --color-speck: var(--speck);
+  --color-kiosk-green: var(--kiosk-green);
+  --color-kiosk-blue: var(--kiosk-blue);
+  --color-kiosk-yellow: var(--kiosk-yellow);
+  --color-wordmark: var(--wordmark);
+  --color-logo-blue: var(--logo-blue);
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  /* CI boxes and cards (map card, inventory panel, age gate): rounded-card */
+  --radius-card: 45px;
 
-  --font-sans: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: "Anton", "Arial Narrow", Impact, ui-sans-serif, sans-serif;
+  --font-decor: "Modak", "Arial Black", ui-sans-serif, sans-serif;
+}
 
-  /* AuroraBackground #instructions */
-  --animate-aurora: aurora 60s linear infinite;
-  @keyframes aurora {
-    from {
-      background-position:
-        50% 50%,
-        50% 50%;
-    }
-    to {
-      background-position:
-        350% 50%,
-        350% 50%;
-    }
-  }
+/* CI headings: Anton, uppercase, Off White (colour from the context). Anton has one weight, so
+   no faux bold; its caps are already condensed, so no negative tracking. */
+@utility heading {
+  font-family: var(--font-heading);
+  font-weight: 400;
+  font-synthesis: none;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+}
+/* CI kickers and small labels: body font Extrabold, uppercase, wide tracking. Pink only at large
+   sizes on the page background (§4.3 contrast rule); in cards they take secondary or muted. */
+@utility kicker {
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
+  /* Body weight 400, not the CI's Light (300): thin strokes on a dark ground lose legibility
+     (ui-ux-pro-max weight-hierarchy, color-dark-mode). Page backdrop: the draft's flat #12182A
+     (F36; the CI gradient and the aurora are gone). */
   body {
     @apply bg-background text-foreground font-sans antialiased;
   }
@@ -146,10 +221,19 @@
 html {
   color-scheme: light dark;
 }
-/* The skip link is a plain anchor: the browser jumps natively (Vue Router does not scroll it),
-   so main's top would sit under the 64 px sticky header without this. */
+/* Sticky header height (App.vue h-16 / lg:h-[5.375rem], F36: the draft's 86 px bar on desktop).
+   Every scroll target keeps clear of it: #main (the skip link is a plain anchor, the browser jumps
+   natively) and HomeView's scroll-mt; router.ts measures the header itself. */
+:root {
+  --header-h: 4rem;
+}
+@media (min-width: 64rem) {
+  :root {
+    --header-h: 5.375rem;
+  }
+}
 #main {
-  scroll-margin-top: 4rem;
+  scroll-margin-top: var(--header-h);
 }
 html.dark {
   color-scheme: dark;
@@ -158,43 +242,19 @@ html.light {
   color-scheme: light;
 }
 
-/* Recolours the copied AuroraBackground to the brand without editing it:
-   its colour variables are inline styles, which only !important can override.
-   Stops stay violet/rose: the layer is difference-blended, so peach would show up as green. */
-.aurora-brand > div {
-  --blue-500: var(--primary) !important;
-  --indigo-300: var(--accent) !important;
-  --blue-300: var(--secondary) !important;
-  --violet-200: var(--primary) !important;
-  --blue-400: var(--accent) !important;
-}
-/* Upstream bug: the component's `after:dark:[background-image:…]` compiles to an invalid
-   selector in Tailwind 4 (`::after:is(.dark *)`), so the ::after keeps the white stripes. */
-.aurora-brand > div > div::after {
-  background-image: var(--dark-gradient), var(--aurora);
-}
-
-/* Aurora on all sections (docs/PLAN.md §4.3 "Aurora on all sections"): the hero's one aurora
-   layer is lifted out as a fixed backdrop behind the whole home page, instead of a copy per
-   section. The hero drops its opaque background so the layer shows through (pitch band and
-   #standorte have none); map and panel keep their own surfaces. Nothing here creates a containing
-   block for fixed elements (no transform/filter on the ancestors). Reduced motion: static via the
-   global rule below. */
-.aurora-everywhere .aurora-brand {
-  background: transparent;
-}
-.aurora-everywhere .aurora-brand > div:first-child {
-  position: fixed;
-  inset: 0;
-  z-index: -1;
+/* Hero backdrop (F36, the draft's vertical gradient). */
+.hero-backdrop {
+  background: linear-gradient(180deg, var(--hero-top), var(--hero-mid) 70%, var(--hero-bottom));
 }
 
 /* Leaflet: lighter map in the brand palette (docs/PLAN.md §4.3 "Lighter map", F18), OSM tiles
    recoloured in CSS only. Markers are L.divIcon (MachineMap.vue).
    No invert: OSM's white streets stay the lightest lines. Brightness before contrast, so the
    light land and the white streets are pulled down together and then spread apart, not clipped.
-   Measured (1280×800, zoom 10 and 12): land #9389b0, streets #bdb3da, black labels 6.4:1 on land,
-   land 5.8:1 against --background, so the card reads as a mid-tone surface, not a white hole. */
+   Measured with the F34 Blue tint (1280×800, zoom 10 and 12): land #898eae (fields #a5aaca),
+   streets #b3b8d8, dark labels ≈ 5.9:1 on the land, so the card reads as a mid-tone blue-grey
+   surface, not a white hole. Pins on the land #898eae: --marker 3.96:1, --marker-selected 3.15:1
+   (non-text ≥ 3:1); Off White stroke and the CI-hue glow carry the brand colour. */
 .leaflet-container {
   background: var(--background); /* no grey flash while tiles load */
   font-family: inherit;
@@ -205,8 +265,8 @@ html.light {
 /* Brand tint between the tile pane (z 200) and the overlay/marker panes (z 400/600).
    Lives inside .leaflet-map-pane (its own stacking context), so it blends with tiles only and
    never covers markers, popups or controls. Oversized so panning never reveals an edge.
-   `color` keeps the tiles' luminance (street/label contrast) and takes the violet hue; at 0.6 it
-   stays a lavender grey instead of saturated purple. */
+   `color` keeps the tiles' luminance (street/label contrast) and takes the CI Blue's hue; at 0.6
+   it stays a muted blue-grey that sits with the Dark Blue page instead of a saturated blue. */
 .map-brand .leaflet-map-pane::before {
   content: "";
   position: absolute;
@@ -229,15 +289,32 @@ html.light {
 :has(> .leaflet-container:focus-visible) {
   @apply outline-2 outline-offset-2 outline-ring;
 }
+/* The map card has the CI's 45 px corners (HomeView): the controls sit inset so no corner clips
+   them, the attribution as a pill. A control box's outer corner at (x, y) from the card corner is
+   inside the arc when hypot(45 − x, 45 − y) ≤ 45. */
+.map-brand .leaflet-top.leaflet-left {
+  top: 8px;
+  left: 8px;
+}
+.map-brand .leaflet-control-attribution {
+  margin: 0 22px 12px 0 !important;
+  padding: 2px 10px;
+  border-radius: 9999px;
+}
+/* Solid card behind the attribution: with the old 90 % the light land shone through and the Light
+   Blue links fell to 4.1:1. Solid (F36 card #142034): text 6.6:1, links 4.6:1. */
 .leaflet-container .leaflet-control-attribution {
-  background: color-mix(in srgb, var(--card) 90%, transparent);
+  background: var(--card);
   color: var(--muted-foreground);
 }
 .leaflet-container .leaflet-control-attribution a {
   color: var(--secondary);
 }
+/* Zoom buttons as one pill (CI: buttons fully rounded). */
 .leaflet-bar {
   border-color: var(--border) !important;
+  border-radius: 9999px !important;
+  overflow: hidden;
 }
 .leaflet-bar a,
 .leaflet-bar a:hover,
@@ -262,7 +339,7 @@ html.light {
 .leaflet-container .leaflet-tooltip {
   padding: 4px 10px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: 14px;
   background: var(--card);
   color: var(--foreground);
   font-size: 0.875rem;
@@ -299,8 +376,8 @@ html.light {
   place-items: center;
   cursor: default;
 }
-/* Keyboard focus on a pin. --ring (#a78bfa) is only 1.2:1 on the lighter land (F18), so the pin
-   ring is --background (5.8:1 on the land); the site-wide ring stays violet everywhere else. */
+/* Keyboard focus on a pin. --ring (Pink) is too close to the land's luminance (F18 rule), so the
+   pin ring is --background (dark on the light land); the site-wide ring stays Pink everywhere else. */
 .machine-marker:focus-visible {
   outline: 2px solid var(--background);
   outline-offset: 2px;
@@ -351,309 +428,6 @@ html.light {
   }
 }
 
-/* Organic divider thread (SmokeDivider.vue, docs/PLAN.md §4.3 "Organic divider line", "Glowing
-   dividers"). Each .thread is a static window centred on the line's mean, clipped (no horizontal
-   overflow) and masked; inside it .thread-drift carries the periodic SVG and only translates, by
-   exactly one period (--thread-p), so the loop is seamless and nothing repaints per frame. The
-   first window holds the lavender glow (blurred once in SVG; its wrapper pulses opacity only) and
-   the violet thread, masked with the old end fades (0 → 20 %, 80 → 100 %); the second holds a rose
-   copy masked 20 % → 50 % → 80 %, painted over, which reproduces the old violet → rose → violet
-   gradient while the colours stay put. Both windows take the same drift custom properties, so the
-   copies stay in sync. Painted after the smoke rim, so the thread stays on top of it. Owner's
-   exception to the no-endless-animation rule. Reduced motion: animation: none (global rule) leaves
-   a static thread at full glow. */
-.thread {
-  position: absolute;
-  inset-inline: 0;
-  top: calc(50% - 24px); /* SmokeDivider H = 48 */
-  height: 48px;
-  overflow: hidden;
-  pointer-events: none;
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 20%, #000 80%, transparent);
-  mask-image: linear-gradient(to right, transparent, #000 20%, #000 80%, transparent);
-}
-.thread-rose {
-  -webkit-mask-image: linear-gradient(to right, transparent 20%, #000 50%, transparent 80%);
-  mask-image: linear-gradient(to right, transparent 20%, #000 50%, transparent 80%);
-}
-.thread-drift {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: var(--thread-w);
-  height: 100%;
-  animation: thread-drift var(--thread-dur) linear var(--thread-delay) infinite var(--thread-dir);
-}
-.thread svg {
-  position: absolute;
-  top: 0;
-  left: 0;
-  display: block;
-  fill: var(--primary);
-}
-.thread-rose svg {
-  fill: var(--accent);
-}
-.thread-glow {
-  position: absolute;
-  inset: 0;
-  opacity: 1;
-  animation: glow-pulse 3s ease-in-out infinite;
-}
-.thread-glow svg {
-  fill: var(--glow);
-}
-@keyframes thread-drift {
-  to {
-    transform: translateX(calc(-1 * var(--thread-p)));
-  }
-}
-@keyframes glow-pulse {
-  0%,
-  100% {
-    opacity: 0.5;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-/* Smoking dividers (docs/PLAN.md §4.3 "Scroll smoke and smoking dividers", third version): a thin
-   smoke rim hugging each glowing divider, flowing outward from the line: the upper strip's texture
-   drifts up, the lower strip's down, each on a slant (never straight), densest at the line and fading towards both ends like the line
-   (container mask). The line itself is not covered.
-   Ragged reach: each strip is --rim-max (36 px) tall and masked by
-     (a short fade, full at the line, 0 at 10 px)  ∪  (reach tile A  ∩  reach tile B  ∩  a long
-     fade, 0 at 82 % ≈ 30 px),
-   both fades eased (smoothstep stops), the long one ending well inside the clip, so no edge is
-   ever cut (owner: "no visible hard cut"). The reach tile (src/smoke.ts renderReach) is a large
-   square of broad, soft, low-contrast noise blobs (blurred once at generation), used twice at incommensurate square sizes (so the ragged edge does not repeat along the
-   line): where both are dense the smoke reaches ~24 px, where either is thin only ~8 px, with
-   soft wisps rather than cut-out shapes in between. Both
-   layers drift one of their tiles outward and one sideways per cycle, in opposite sideways
-   directions, so the edge keeps changing shape in place and never runs straight. Upper and lower
-   strips use their own sizes, offsets, direction and speed, so they vary independently.
-   Flow: each strip clips a sway wrapper holding two oversized layers (::before tile A, ::after
-   tile B) with the shared seamless tile (src/smoke.ts; App.vue sets --smoke-tile-a/-b and
-   .smoke-rim, hidden until then), at incommensurate sizes and speeds, so no period shows along the
-   line. Never straight up or down (owner): each layer drifts outward on its own slant, a whole
-   number of tiles on both axes per cycle (1:3, 1:2 or 2:3 across:out ≈ 18°, 27°, 34°, so the loop is
-   seamless), leaning left or right at random; the two layers of a strip always take different
-   slants, so they cross or fan out and billow. The wrapper sways ±5–10 px sideways (eased,
-   alternate, a few seconds per swing), so the direction also wanders over time. Tiles are always
-   square (same px on both axes) and only translated, never scaled per axis, so the smoke is never
-   stretched; at 100–150 px a 36 px window still shows billows, not streaks. Slants, speeds, tile
-   sizes, offsets, sway and phases are random per layer, strip, divider and load (smokeRimStyle(),
-   inline custom properties).
-   Absolutely positioned and clipped: no layout shift, no horizontal overflow. Reduced motion:
-   animation: none (global rule) leaves a static rim. Owner's exception to the no-endless-animation
-   rule, like the pulse. */
-.divider-smoke {
-  --rim-max: 36px;
-  --rim-in: 6px; /* each strip reaches this far past the line's mean, for the crossfade */
-  display: none;
-  position: absolute;
-  inset-inline: 0;
-  /* the two strips meet at the line's mean (the middle of the 2 px box): with the wavering thread
-     (F21) a 2 px gap between them would show as a dark straight seam */
-  top: calc(1px - var(--rim-max));
-  bottom: calc(1px - var(--rim-max));
-  pointer-events: none;
-  /* eased (smoothstep) towards both ends, like the line: no crease where the fade starts */
-  -webkit-mask-image: linear-gradient(to right, transparent 0.0%, rgb(0 0 0 / 0.156) 4.5%, rgb(0 0 0 / 0.500) 9.0%, rgb(0 0 0 / 0.844) 13.5%, #000 18.0%, #000 82.0%, rgb(0 0 0 / 0.844) 86.5%, rgb(0 0 0 / 0.500) 91.0%, rgb(0 0 0 / 0.156) 95.5%, transparent 100.0%);
-  mask-image: linear-gradient(to right, transparent 0.0%, rgb(0 0 0 / 0.156) 4.5%, rgb(0 0 0 / 0.500) 9.0%, rgb(0 0 0 / 0.844) 13.5%, #000 18.0%, #000 82.0%, rgb(0 0 0 / 0.844) 86.5%, rgb(0 0 0 / 0.500) 91.0%, rgb(0 0 0 / 0.156) 95.5%, transparent 100.0%);
-}
-.smoke-rim .divider-smoke {
-  display: block;
-}
-.divider-smoke > span {
-  position: absolute;
-  inset-inline: 0;
-  height: calc(var(--rim-max) + var(--rim-in));
-  overflow: clip;
-  opacity: 0.85;
-  /* layers top-first: crossfade ∩ (short fade ∪ (reach A ∩ reach B ∩ long fade)); the bottom
-     layer's operator is unused. Reach tiles square (same px on both axes). F21: each strip reaches
-     --rim-in (6 px) past the line's mean and fades in over those 12 px on an equal-power curve (0.71
-     at the mean), so the two strips crossfade across the thread's ±5 px wander instead of meeting
-     in a straight seam; the fades below are shifted by those 6 px, so from the mean outward they
-     are unchanged. Both fades are eased (1 − smoothstep, several stops, no kink); the long one is 0
-     from 35.5 px (≈ 30 px past the mean) of the 42 px strip, so nothing ever reaches the clip edge. */
-  -webkit-mask-image:
-    linear-gradient(var(--fade-dir), transparent 0px, rgb(0 0 0 / 0.26) 2px, rgb(0 0 0 / 0.5) 4px, rgb(0 0 0 / 0.71) 6px, rgb(0 0 0 / 0.87) 8px, rgb(0 0 0 / 0.97) 10px, #000 12px),
-    linear-gradient(var(--fade-dir), #000 6px, rgb(0 0 0 / 0.896) 8px, rgb(0 0 0 / 0.648) 10px, rgb(0 0 0 / 0.352) 12px, rgb(0 0 0 / 0.104) 14px, transparent 16px),
-    var(--smoke-reach),
-    var(--smoke-reach),
-    linear-gradient(var(--fade-dir), #000 6px, rgb(0 0 0 / 0.957) 9.7px, rgb(0 0 0 / 0.844) 13.4px, rgb(0 0 0 / 0.684) 17.1px, rgb(0 0 0 / 0.500) 20.8px, rgb(0 0 0 / 0.316) 24.5px, rgb(0 0 0 / 0.156) 28.1px, rgb(0 0 0 / 0.043) 31.8px, transparent 35.5px);
-  mask-image:
-    linear-gradient(var(--fade-dir), transparent 0px, rgb(0 0 0 / 0.26) 2px, rgb(0 0 0 / 0.5) 4px, rgb(0 0 0 / 0.71) 6px, rgb(0 0 0 / 0.87) 8px, rgb(0 0 0 / 0.97) 10px, #000 12px),
-    linear-gradient(var(--fade-dir), #000 6px, rgb(0 0 0 / 0.896) 8px, rgb(0 0 0 / 0.648) 10px, rgb(0 0 0 / 0.352) 12px, rgb(0 0 0 / 0.104) 14px, transparent 16px),
-    var(--smoke-reach),
-    var(--smoke-reach),
-    linear-gradient(var(--fade-dir), #000 6px, rgb(0 0 0 / 0.957) 9.7px, rgb(0 0 0 / 0.844) 13.4px, rgb(0 0 0 / 0.684) 17.1px, rgb(0 0 0 / 0.500) 20.8px, rgb(0 0 0 / 0.316) 24.5px, rgb(0 0 0 / 0.156) 28.1px, rgb(0 0 0 / 0.043) 31.8px, transparent 35.5px);
-  -webkit-mask-size: 100% 100%, 100% 100%, var(--reach-s) var(--reach-s), var(--reach-s2) var(--reach-s2), 100% 100%;
-  mask-size: 100% 100%, 100% 100%, var(--reach-s) var(--reach-s), var(--reach-s2) var(--reach-s2), 100% 100%;
-  -webkit-mask-repeat: no-repeat, no-repeat, repeat, repeat, no-repeat;
-  mask-repeat: no-repeat, no-repeat, repeat, repeat, no-repeat;
-  -webkit-mask-position: 0 0, 0 0, var(--reach-x) var(--reach-y), var(--reach-x2) var(--reach-y2), 0 0;
-  mask-position: 0 0, 0 0, var(--reach-x) var(--reach-y), var(--reach-x2) var(--reach-y2), 0 0;
-  -webkit-mask-composite: source-in, source-over, source-in, source-in, source-over;
-  mask-composite: intersect, add, intersect, intersect, add;
-  animation: rim-reach var(--reach-dur) linear var(--reach-delay) infinite;
-}
-.divider-smoke > span:first-child {
-  top: 0;
-  --fade-dir: to top;
-  --reach-out: -1; /* the mask drifts up */
-  --reach-dir: var(--rim-up-reach-dir, 1);
-  --reach-s: var(--rim-up-reach-s, 200px);
-  --reach-s2: var(--rim-up-reach-s2, 290px);
-  --reach-x: var(--rim-up-reach-x, 0px);
-  --reach-y: var(--rim-up-reach-y, 0px);
-  --reach-x2: var(--rim-up-reach-x2, 0px);
-  --reach-y2: var(--rim-up-reach-y2, 0px);
-  --reach-dur: var(--rim-up-reach-dur, 33s);
-  --reach-delay: var(--rim-up-reach-delay, 0s);
-  --x: var(--rim-up-x, 0px);
-  --out: -1; /* the texture drifts up */
-  --sway: var(--rim-up-sway, 6px);
-  --sway-dur: var(--rim-up-sway-dur, 4s);
-  --sway-delay: var(--rim-up-sway-delay, 0s);
-  --tx1: var(--rim-up-1-tx, 100px);
-  --ty1: var(--rim-up-1-ty, 200px);
-  --ox1: var(--rim-up-1-ox, 100px);
-  --dur1: var(--rim-up-1-dur, 12s);
-  --delay1: var(--rim-up-1-delay, 0s);
-  --tx2: var(--rim-up-2-tx, -140px);
-  --ty2: var(--rim-up-2-ty, 420px);
-  --ox2: var(--rim-up-2-ox, 140px);
-  --dur2: var(--rim-up-2-dur, 24s);
-  --delay2: var(--rim-up-2-delay, 0s);
-}
-.divider-smoke > span:last-child {
-  bottom: 0;
-  --fade-dir: to bottom;
-  --reach-out: 1; /* the mask drifts down */
-  --reach-dir: var(--rim-down-reach-dir, -1);
-  --reach-s: var(--rim-down-reach-s, 220px);
-  --reach-s2: var(--rim-down-reach-s2, 330px);
-  --reach-x: var(--rim-down-reach-x, 0px);
-  --reach-y: var(--rim-down-reach-y, 0px);
-  --reach-x2: var(--rim-down-reach-x2, 0px);
-  --reach-y2: var(--rim-down-reach-y2, 0px);
-  --reach-dur: var(--rim-down-reach-dur, 37s);
-  --reach-delay: var(--rim-down-reach-delay, 0s);
-  --x: var(--rim-down-x, 0px);
-  --out: 1; /* the texture drifts down */
-  --sway: var(--rim-down-sway, -6px);
-  --sway-dur: var(--rim-down-sway-dur, 4.6s);
-  --sway-delay: var(--rim-down-sway-delay, 0s);
-  --tx1: var(--rim-down-1-tx, -100px);
-  --ty1: var(--rim-down-1-ty, 300px);
-  --ox1: var(--rim-down-1-ox, 100px);
-  --dur1: var(--rim-down-1-dur, 18s);
-  --delay1: var(--rim-down-1-delay, 0s);
-  --tx2: var(--rim-down-2-tx, 280px);
-  --ty2: var(--rim-down-2-ty, 420px);
-  --ox2: var(--rim-down-2-ox, 280px);
-  --dur2: var(--rim-down-2-dur, 26s);
-  --delay2: var(--rim-down-2-delay, 0s);
-}
-/* each reach layer: one of its tiles outward and one sideways per cycle (the two in opposite
-   sideways directions): seamless, and the ragged edge changes shape */
-@keyframes rim-reach {
-  to {
-    -webkit-mask-position:
-      0 0,
-      0 0,
-      calc(var(--reach-x) + var(--reach-dir) * var(--reach-s))
-        calc(var(--reach-y) + var(--reach-out) * var(--reach-s)),
-      calc(var(--reach-x2) - var(--reach-dir) * var(--reach-s2))
-        calc(var(--reach-y2) + var(--reach-out) * var(--reach-s2)),
-      0 0;
-    mask-position:
-      0 0,
-      0 0,
-      calc(var(--reach-x) + var(--reach-dir) * var(--reach-s))
-        calc(var(--reach-y) + var(--reach-out) * var(--reach-s)),
-      calc(var(--reach-x2) - var(--reach-dir) * var(--reach-s2))
-        calc(var(--reach-y2) + var(--reach-out) * var(--reach-s2)),
-      0 0;
-  }
-}
-/* the sway wrapper: an eased side-to-side swing on top of the layers' slanted drift */
-.divider-smoke > span > span {
-  position: absolute;
-  inset: 0;
-  animation: rim-sway var(--sway-dur) ease-in-out var(--sway-delay) infinite alternate;
-}
-@keyframes rim-sway {
-  from {
-    transform: translateX(calc(-1 * var(--sway)));
-  }
-  to {
-    transform: translateX(var(--sway));
-  }
-}
-/* the layers: oversized by the drift (--ty outward, --ox + 16 px, the sway's headroom, sideways) */
-.divider-smoke > span > span::before,
-.divider-smoke > span > span::after {
-  content: "";
-  position: absolute;
-  left: calc(-1 * (var(--ox) + 16px));
-  right: calc(-1 * (var(--ox) + 16px));
-  height: calc(100% + var(--ty));
-  background-image: var(--smoke-tile-a);
-  background-size: var(--ts) var(--ts); /* square: 1:1, never stretched */
-  background-position: var(--x) 0;
-  opacity: 0.7;
-  animation: rim-flow var(--dur) linear var(--delay) infinite;
-}
-.divider-smoke > span > span::before {
-  --ts: var(--rim-s, 100px);
-  --tx: var(--tx1);
-  --ty: var(--ty1);
-  --ox: var(--ox1);
-  --dur: var(--dur1);
-  --delay: var(--delay1);
-}
-.divider-smoke > span > span::after {
-  --ts: var(--rim-s2, 140px);
-  --tx: var(--tx2);
-  --ty: var(--ty2);
-  --ox: var(--ox2);
-  --dur: var(--dur2);
-  --delay: var(--delay2);
-  background-image: var(--smoke-tile-b);
-  background-position: calc(var(--x) * -1.7) 0;
-}
-.divider-smoke > span:first-child > span::before,
-.divider-smoke > span:first-child > span::after {
-  top: 0;
-}
-.divider-smoke > span:last-child > span::before,
-.divider-smoke > span:last-child > span::after {
-  bottom: 0;
-}
-/* whole tiles on both axes per cycle: seamless */
-@keyframes rim-flow {
-  to {
-    transform: translate(var(--tx), calc(var(--out) * var(--ty)));
-  }
-}
-
-/* Off-screen dividers rest (F25, docs/PLAN.md §4.3 "UX audit 2" 8): SmokeDivider sets .paused on
-   its root while it is more than 100 px outside the viewport. Covers every animation in it: thread
-   drift, .thread-glow pulse, the rim strips' reach (mask-position), the sway wrappers and the
-   ::before/::after flow layers. !important because those rules set the `animation` shorthand,
-   which resets the play state, at equal or higher specificity. */
-.paused,
-.paused *,
-.paused *::before,
-.paused *::after {
-  animation-play-state: paused !important;
-}
-
 /* Smoke intro (SmokeIntro.vue, docs/PLAN.md §4.3): while the smoke is up it is the age gate's
    backdrop, so the dialog's own backdrop (bg-background/90 + blur) turns into a light veil that lets
    it read through. No backdrop blur here: re-blurring an animated canvas every frame is slow on
@@ -675,6 +449,38 @@ html:has(.smoke-intro) .age-gate::backdrop {
   opacity: 0;
 }
 
+/* Slide transition of the word slider and the machine carousel (docs/PLAN.md §4.3 "Website draft"
+   3 and 5; rotation.ts sets the classes and --slide-dir = 1 forwards, -1 back). The items share one
+   grid cell inside an overflow-x: clip box, so nothing shifts: the new item slides in from the side
+   of travel while the old one slides out the other side, 400 ms ease-out, transform only. The
+   resting state needs no animation (.slide-out ends hidden on its own), so under reduced motion
+   (animation: none below) the swap is instant. */
+.slide-idle,
+.slide-out {
+  visibility: hidden;
+}
+.slide-in {
+  animation: slide-in 400ms ease-out;
+}
+.slide-out {
+  animation: slide-out 400ms ease-out;
+}
+@keyframes slide-in {
+  from {
+    transform: translateX(calc(var(--slide-dir, 1) * 100%));
+  }
+}
+@keyframes slide-out {
+  from {
+    visibility: visible;
+    transform: none;
+  }
+  to {
+    visibility: visible;
+    transform: translateX(calc(var(--slide-dir, 1) * -100%));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   /* markers appear at once: no drop, no ring (animation: none below) */
   .marker-wait {
@@ -689,11 +495,9 @@ html:has(.smoke-intro) .age-gate::backdrop {
   }
   /* App.vue never mounts it under reduced motion; this covers a preference flipped mid-intro. */
   .smoke-intro,
-  .smoke-section,
   .scroll-smoke {
     display: none;
   }
-  /* the divider smoke rim stays, as a static texture: animation: none below */
 
   *,
   *::before,

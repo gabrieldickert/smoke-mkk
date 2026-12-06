@@ -19,6 +19,9 @@ builder.Services.AddProblemDetails();
 var vendonKey = builder.Configuration["VENDON_API_KEY"];
 var vendonConfigured = !string.IsNullOrWhiteSpace(vendonKey);
 var pollSeconds = int.TryParse(builder.Configuration["VENDON_POLL_SECONDS"], out var s) ? Math.Max(10, s) : 60;
+var lowPercent = Vendon.LowPercent(builder.Configuration["STOCK_LOW_PERCENT"]);   // B12 traffic light, default 45
+var staleMinutes = Vendon.StaleMinutes(builder.Configuration["VENDON_STALE_MINUTES"]);   // B13 stale stock, default 30
+Vendon.CheckAvailability();   // B12: throws before the host starts if the rule disagrees with the Lastenheft cases
 var vendonBaseUrl = builder.Configuration["VENDON_BASE_URL"];
 if (string.IsNullOrWhiteSpace(vendonBaseUrl)) vendonBaseUrl = "https://cloud.vendon.net/rest/v1.9.0/";
 if (!vendonBaseUrl.EndsWith('/')) vendonBaseUrl += "/";   // relative "machine/{id}/products" must append, not replace the last segment
@@ -40,7 +43,7 @@ builder.Services.AddSingleton(stock);
 if (vendonConfigured)
     builder.Services.AddHostedService(sp => new VendonPoller(sp.GetRequiredService<IServiceScopeFactory>(),
         sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ILogger<VendonPoller>>(),
-        TimeSpan.FromSeconds(pollSeconds), stock));
+        TimeSpan.FromSeconds(pollSeconds), lowPercent, stock));
 
 var app = builder.Build();
 
@@ -74,6 +77,8 @@ app.MapGet("/api/locations", (AppDb db) =>
 
 // Live stock from the poller's dictionary (docs/PLAN.md §4.2 "Vendon poll", §5). Order: 404 machine → 503 key not configured
 // → 503 nothing fetched yet for this machine → 200. No output cache here: the dictionary is the cache.
+// B13 "Stale stock": a list older than VENDON_STALE_MINUTES goes out with every availability Unknown (names and prices
+// stay); decided per request from the clock, the dictionary is never changed. A null updatedAt (empty list) is never stale.
 app.MapGet("/api/machines/{id:int}/inventory", async (int id, AppDb db) =>
 {
     if (!await db.Machines.AnyAsync(m => m.Id == id && m.IsActive))
@@ -82,6 +87,8 @@ app.MapGet("/api/machines/{id:int}/inventory", async (int id, AppDb db) =>
         return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Live stock is not configured.");
     if (!stock.TryGetValue(id, out var entry))
         return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Stock not loaded yet.");
+    if (entry.UpdatedAt < DateTime.UtcNow.AddMinutes(-staleMinutes))
+        entry = entry with { Items = entry.Items.Select(i => i with { Availability = Availability.Unknown }).ToList() };
     return Results.Ok(entry);
 });
 
@@ -93,7 +100,7 @@ app.MapGet("/api/search", (string? q) =>
     if (query.Length is < 2 or > 60) return Results.Ok(new List<SearchHitDto>());
     var hits = stock.Values
         .Select(inv => new SearchHitDto(inv.MachineId,
-            inv.Items.Where(i => i.Quantity > 0 && Vendon.Fold(i.Name).Contains(query, StringComparison.Ordinal))
+            inv.Items.Where(i => i.Availability != Availability.SoldOut && Vendon.Fold(i.Name).Contains(query, StringComparison.Ordinal))
                 .Select(i => i.Name).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Take(5).ToList()))
         .Where(h => h.Products.Count > 0)
         .OrderBy(h => h.MachineId)
@@ -106,6 +113,6 @@ app.Run();
 // docs/PLAN.md §5 — wire names are camelCase (System.Text.Json web defaults), enums as strings.
 record LocationDto(int Id, string Slug, string Name, string Street, string PostalCode, string City, double Lat, double Lng, string? GoogleMapsUrl, List<MachineDto> Machines);
 record MachineDto(int Id, string Label, string? PictureUrl);
-record InventoryItemDto(int ProductId, string Name, Category Category, int Quantity, int PriceCents);
+record InventoryItemDto(int ProductId, string Name, Category Category, Availability Availability, int PriceCents);   // B12: never a count
 record InventoryDto(int MachineId, DateTime? UpdatedAt, List<InventoryItemDto> Items);
 record SearchHitDto(int MachineId, List<string> Products);   // B9: a machine whose current stock matches a product search

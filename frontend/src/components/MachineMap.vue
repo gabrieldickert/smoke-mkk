@@ -42,25 +42,25 @@ const GROUP_OFF_ZOOM = 16
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-// Pins on the lighter map (F18): deep fills (≥ 3:1 on the land), light stroke, neon glow in the
-// bright brand hue. Tokens in main.css (.dark: --marker*).
+// Pins on the lighter map (F18, colours F34): deep fills (≥ 3:1 on the land), light stroke, glow
+// in the bright CI hue. Tokens in main.css (.dark: --marker*).
 const DOT =
   'marker-dot block size-4 rounded-full border-2 border-foreground bg-marker shadow-[0_0_12px_4px_var(--marker-glow)]'
 const DOT_SELECTED =
-  'marker-dot block size-6 rounded-full border-2 border-foreground bg-marker-selected shadow-[0_0_14px_5px_var(--marker-selected-glow)] ring-4 ring-accent/50'
-// Group pin (F23): the idle dot enlarged to 28 px with §6 map.clusterCount "{n}x" inside (white on
-// --marker ≈ 11:1, on --marker-selected ≈ 10:1); two-digit counts widen it into a pill. It takes
+  'marker-dot block size-6 rounded-full border-2 border-foreground bg-marker-selected shadow-[0_0_14px_5px_var(--marker-selected-glow)] ring-4 ring-primary/50'
+// Group pin (F23): the idle dot enlarged to 28 px with §6 map.clusterCount "{n}x" inside (Off White
+// on --marker 10.8:1, on --marker-selected 8.6:1); two-digit counts widen it into a pill. It takes
 // the selected look when the selection is one of its members.
 const GROUP =
-  'marker-dot grid h-7 min-w-7 place-items-center rounded-full border-2 border-foreground px-1 text-xs font-bold text-primary-foreground tabular-nums'
+  'marker-dot grid h-7 min-w-7 place-items-center rounded-full border-2 border-foreground px-1 text-xs font-extrabold text-foreground tabular-nums'
 const GROUP_IDLE = `${GROUP} bg-marker shadow-[0_0_12px_4px_var(--marker-glow)]`
-const GROUP_SELECTED = `${GROUP} bg-marker-selected shadow-[0_0_14px_5px_var(--marker-selected-glow)] ring-4 ring-accent/50`
+const GROUP_SELECTED = `${GROUP} bg-marker-selected shadow-[0_0_14px_5px_var(--marker-selected-glow)] ring-4 ring-primary/50`
 // Nearest location: a persistent dashed ring outside the dot (and outside the selected ring), static,
 // so it reads as "marked" without competing with the selection. Inside the drop wrapper, so it
 // drops in with its marker. On a group it marks the group holding the nearest location.
 const NEAREST_RING =
   '<span class="pointer-events-none absolute -inset-1.5 rounded-full border-2 border-dashed border-marker"></span>'
-// Visitor: small foreground core in a deep violet ring (the pins inverted), clearly not a location.
+// Visitor: small foreground core in a deep Blue ring (the pins inverted), clearly not a location.
 const YOU_DOT =
   '<span class="block size-3.5 rounded-full border-[3px] border-marker bg-foreground shadow-[0_0_10px_3px_var(--marker-glow)]"></span>'
 
