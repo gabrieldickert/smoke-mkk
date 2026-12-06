@@ -88,7 +88,7 @@ const CARD: Record<string, { slug: string; frame: string }> = {
 }
 const card = (label: string) => {
   const c = CARD[label.normalize('NFC')]
-  return c ? { src: `/brand/automat-${c.slug}-thumb.webp`, frame: c.frame } : null
+  return c ? { src: `${import.meta.env.BASE_URL}brand/automat-${c.slug}-thumb.webp`, frame: c.frame } : null
 }
 
 // Photo of the picked machine (F28; only for machines without a coloured card since F46): §6 panel.photoAlt — "Foto vom Automaten {label} in {place}",
