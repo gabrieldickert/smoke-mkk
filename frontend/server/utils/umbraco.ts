@@ -4,6 +4,7 @@
 // aliases the site renders are read; everything else in the response is dropped here, so the
 // browser gets no more than it shows (stockLowPercent and staleMinutes stay on the server).
 
+import type { H3Event } from 'h3'
 import type {
   BannerContent,
   FormPageContent,
@@ -26,10 +27,11 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string =>
 // A single-choice Dropdown arrives as a string, or as a one-item array depending on its config.
 const choice = (v: unknown) => str(Array.isArray(v) ? v[0] : v)
 
-async function delivery<T>(path: string): Promise<T> {
+// preview (§5.5): `Preview: true` makes Umbraco answer with the latest draft of each node.
+async function delivery<T>(path: string, preview = false): Promise<T> {
   const { umbracoUrl, deliveryApiKey } = useRuntimeConfig()
   return await $fetch<T>(`${umbracoUrl}/umbraco/delivery/api/v2/content${path}`, {
-    headers: { 'Api-Key': deliveryApiKey, Accept: 'application/json' },
+    headers: { 'Api-Key': deliveryApiKey, Accept: 'application/json', ...(preview ? { Preview: 'true' } : {}) },
     timeout: 5000,
     retry: 0,
   })
@@ -119,30 +121,39 @@ function mapBanner(item: Item | undefined): BannerContent {
 // A failed read throws (502 from the route) and is not cached.
 const cache = { maxAge: 60, swr: false }
 
-export const getHome = defineCachedFunction(async () => mapHome(await delivery<Item>('/item/')), {
-  ...cache,
-  name: 'content-home',
-  getKey: () => 'home',
-})
+// Every reader takes the request's event first. §5.5: while the request carries a valid preview
+// cookie (preview.ts), the read bypasses the cache, asks for drafts and marks the response no-store;
+// everyone else gets the cached published read, as before. Drafts never enter the cache.
+function reader<A extends string[], R>(
+  name: string,
+  getKey: (...args: A) => string,
+  read: (preview: boolean, ...args: A) => Promise<R>,
+) {
+  const published = defineCachedFunction((...args: A) => read(false, ...args), { ...cache, name, getKey })
+  return (event: H3Event, ...args: A): Promise<R> => {
+    if (!isPreview(event)) return published(...args)
+    setResponseHeader(event, 'cache-control', 'no-store')
+    return read(true, ...args)
+  }
+}
 
-export const getSettings = defineCachedFunction(
-  async () =>
-    mapSettings((await delivery<{ items?: Item[] }>('/?filter=contentType:settings&take=1')).items?.[0]),
-  { ...cache, name: 'content-settings', getKey: () => 'settings' },
+export const getHome = reader('content-home', () => 'home', async (preview) =>
+  mapHome(await delivery<Item>('/item/', preview)),
 )
 
-export const getLegal = defineCachedFunction(
-  async (slug: 'impressum' | 'datenschutz') => mapLegal(await delivery<Item>(`/item/${slug}`)),
-  { ...cache, name: 'content-legal', getKey: (slug: string) => slug },
+export const getSettings = reader('content-settings', () => 'settings', async (preview) =>
+  mapSettings((await delivery<{ items?: Item[] }>('/?filter=contentType:settings&take=1', preview)).items?.[0]),
+)
+
+export const getLegal = reader('content-legal', (slug: 'impressum' | 'datenschutz') => slug, async (preview, slug) =>
+  mapLegal(await delivery<Item>(`/item/${slug}`, preview)),
 )
 
 // §5.3: Umbraco returns only what is published now, so the A3 schedule needs no code here.
-export const getBanner = defineCachedFunction(
-  async () =>
-    mapBanner(
-      (await delivery<{ items?: Item[] }>('/?filter=contentType:banner&sort=sortOrder:asc&take=1')).items?.[0],
-    ),
-  { ...cache, name: 'content-banner', getKey: () => 'banner' },
+export const getBanner = reader('content-banner', () => 'banner', async (preview) =>
+  mapBanner(
+    (await delivery<{ items?: Item[] }>('/?filter=contentType:banner&sort=sortOrder:asc&take=1', preview)).items?.[0],
+  ),
 )
 
 // §5.4 formPage by route (/standortpartner/, /grosshandel/, /kontakt/, /karriere/). null when the
@@ -163,12 +174,12 @@ function mapFormPage(item: Item): FormPageContent | null {
   }
 }
 
-export const getFormPage = defineCachedFunction(
-  async (slug: string) => mapFormPage(await delivery<Item>(`/item/${slug}`)),
-  { ...cache, name: 'content-form', getKey: (slug: string) => slug },
+export const getFormPage = reader('content-form', (slug: string) => slug, async (preview, slug) =>
+  mapFormPage(await delivery<Item>(`/item/${slug}`, preview)),
 )
 
 // §5.4 jobs for /karriere/: published (Umbraco's schedule), then `active` true, in backoffice order.
+// In preview, drafts of jobs count too (still only the active ones).
 function mapJob(item: Item): JobContent | null {
   const p = item.properties ?? {}
   if (p.active !== true || typeof item.id !== 'string') return null
@@ -181,10 +192,8 @@ function mapJob(item: Item): JobContent | null {
   }
 }
 
-export const getJobs = defineCachedFunction(
-  async () =>
-    ((await delivery<{ items?: Item[] }>('/?filter=contentType:job&sort=sortOrder:asc&take=50')).items ?? [])
-      .map(mapJob)
-      .filter((j): j is JobContent => j !== null),
-  { ...cache, name: 'content-jobs', getKey: () => 'jobs' },
+export const getJobs = reader('content-jobs', () => 'jobs', async (preview) =>
+  ((await delivery<{ items?: Item[] }>('/?filter=contentType:job&sort=sortOrder:asc&take=50', preview)).items ?? [])
+    .map(mapJob)
+    .filter((j): j is JobContent => j !== null),
 )

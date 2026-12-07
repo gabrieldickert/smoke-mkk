@@ -36,6 +36,7 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD}
       MAIL_FROM: ${MAIL_FROM:-website@smokemkk.de}
       IMAGING_HMAC_KEY: ${IMAGING_HMAC_KEY}
+      SITE_URL: ${SITE_URL:-http://localhost}
     volumes:
       - media:/app/wwwroot/media
       - umbraco-data:/app/umbraco/Data

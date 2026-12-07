@@ -56,6 +56,8 @@ builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         ["Umbraco:CMS:Global:Smtp:Password"] = cfg["SMTP_PASSWORD"],
         ["Umbraco:CMS:Global:Smtp:DeliveryMethod"] = string.IsNullOrEmpty(smtpHost) ? "SpecifiedPickupDirectory" : null,
         ["Umbraco:CMS:Global:Smtp:PickupDirectoryLocation"] = string.IsNullOrEmpty(smtpHost) ? mailPickup : null,
+        // §5.5 preview: the public origin of `web` (no secret); appsettings.Development.json defaults it to the Nuxt dev server.
+        ["Smoke:SiteUrl"] = cfg["SITE_URL"],
     }
     .Where(p => !string.IsNullOrWhiteSpace(p.Value)));
 
@@ -65,7 +67,9 @@ builder.CreateUmbracoBuilder()
     .AddDeliveryApi()
     .AddComposers()
     .AddNotificationAsyncHandler<UnattendedInstallNotification, GermanAdmin>()
+    .AddUrlProvider<PreviewUrls>()   // §5.5: preview URLs on the Nuxt site; normal URLs stay with Umbraco's default provider
     .Build();
+PreviewUrls.Check();   // throws before the host starts if token sign/verify disagrees with §5.5
 
 // §5 routes only: minimal-API JSON (camelCase by default) gets string enums. Umbraco's own controllers use their own
 // MVC JSON options and are not touched.
@@ -697,4 +701,93 @@ class PublishedSite(IDocumentNavigationQueryService nav, IPublishedContentCache 
         "Sonstiges" or "other" => new AccessDto(AccessKind.Other, Text(node, "accessText")),
         _ => null,
     };
+}
+
+// docs/PLAN.md §5.5 (R-B6): "Speichern und Vorschau" for a headless site. Umbraco's own preview renders Razor templates (this
+// site has none); this provider hands the backoffice an external URL on the Nuxt site instead, carrying a one-hour token Nuxt
+// verifies with the same DELIVERY_API_KEY it already holds (no new secret, no new route). The backoffice option that asks for
+// it is App_Plugins/SmokePreview/umbraco-package.json. GetUrl/GetOtherUrls return nothing, so normal URLs are unchanged.
+// The key and the token are never logged. ponytail: the token is a bearer capability for every draft for one hour (§5.5
+// "known ceiling"); per-document or revocable tokens would need a store — not wanted while only editors receive it.
+class PreviewUrls(IConfiguration config, Microsoft.Extensions.Options.IOptionsMonitor<Umbraco.Cms.Core.Configuration.Models.DeliveryApiSettings> delivery,
+    IContentService contents, IDocumentNavigationQueryService nav, Umbraco.Cms.Core.Strings.IShortStringHelper strings,
+    Umbraco.Cms.Core.Strings.UrlSegmentProviderCollection segments) : Umbraco.Cms.Core.Routing.IUrlProvider
+{
+    public string Alias => "smokePreview";
+
+    public Umbraco.Cms.Core.Routing.UrlInfo? GetUrl(IPublishedContent content, UrlMode mode, string? culture, Uri current) => null;
+
+    public IEnumerable<Umbraco.Cms.Core.Routing.UrlInfo> GetOtherUrls(int id, Uri current) => [];
+
+    // {SiteUrl}{path}?preview={token}; null when SITE_URL or DELIVERY_API_KEY is empty (or SITE_URL is not an http(s) origin).
+    public Task<Umbraco.Cms.Core.Routing.UrlInfo?> GetPreviewUrlAsync(IContent content, string? culture, string? segment)
+    {
+        var site = config["Smoke:SiteUrl"]?.Trim().TrimEnd('/');
+        var key = delivery.CurrentValue.ApiKey;
+        if (string.IsNullOrEmpty(site) || string.IsNullOrWhiteSpace(key)
+            || !Uri.TryCreate($"{site}{Path(content, culture)}?preview={Token(key, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600)}", UriKind.Absolute, out var url)
+            || url.Scheme is not ("http" or "https"))
+            return Task.FromResult<Umbraco.Cms.Core.Routing.UrlInfo?>(null);
+        return Task.FromResult<Umbraco.Cms.Core.Routing.UrlInfo?>(
+            new Umbraco.Cms.Core.Routing.UrlInfo(url: url, provider: Alias, culture: culture, message: null, isExternal: true));
+    }
+
+    // §5.5 path by document type. legalPage/formPage sit under home, whose own segment Umbraco hides, so their Nuxt route is
+    // /{segment}/; the segment comes from the draft (works for a page never published). job → the application form page.
+    string Path(IContent content, string? culture) => content.ContentType.Alias switch
+    {
+        "legalPage" or "formPage" => Segment(content, culture),
+        "job" => ApplicationPage() is { } page ? Segment(page, culture) : "/",
+        _ => "/",   // home, settings, banner, location, machine, product, category, the list containers
+    };
+
+    // Umbraco's own segment providers over the draft; an invariant node takes no culture (the site has one culture).
+    string Segment(IContent content, string? culture) =>
+        content.GetUrlSegment(strings, segments, content.ContentType.VariesByCulture() ? culture : null, published: false) is { Length: > 0 } s
+            ? $"/{Uri.EscapeDataString(s)}/" : "/";
+
+    // The formPage under home whose formKind is `application` (draft value; the dropdown stores a JSON array, e.g. ["application"]).
+    IContent? ApplicationPage() =>
+        (nav.TryGetRootKeysOfType("home", out var homes) ? homes : [])
+            .SelectMany(h => nav.TryGetChildrenKeysOfType(h, "formPage", out var keys) ? keys : [])
+            .Select(k => contents.GetById(k))
+            .FirstOrDefault(p => p is { Trashed: false } && p.GetValue<string>("formKind") is { } kind
+                && (kind.Trim() == "application" || kind.Contains("\"application\"", StringComparison.Ordinal)));
+
+    // §5.5 token "{exp}.{sig}": exp = Unix seconds; sig = base64url without padding of HMAC-SHA256(key = UTF-8 of the Delivery
+    // API key, message = UTF-8 of "smk-preview:" + exp). The signature covers exp exactly as written in the token.
+    public static string Token(string key, long exp) => $"{exp.ToString(CultureInfo.InvariantCulture)}.{Sign(key, exp.ToString(CultureInfo.InvariantCulture))}";
+
+    static string Sign(string key, string exp) =>
+        System.Buffers.Text.Base64Url.EncodeToString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes("smk-preview:" + exp)));
+
+    // Valid = exp is plain digits, the signature matches (constant-time) and exp > now. Nuxt does the check in production
+    // (R-F5); this copy is the reference the startup self-check runs.
+    public static bool Valid(string key, string? token, long now)
+    {
+        var dot = token?.IndexOf('.') ?? -1;
+        if (token is null || dot < 1 || dot > 19 || token.Length > 80) return false;
+        var exp = token[..dot];
+        if (!exp.All(char.IsAsciiDigit) || !long.TryParse(exp, NumberStyles.None, CultureInfo.InvariantCulture, out var expires)) return false;
+        return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(Sign(key, exp)), Encoding.UTF8.GetBytes(token[(dot + 1)..]))
+            && expires > now;
+    }
+
+    // Startup self-check (the one runnable check, like Vendon.CheckAvailability and Mail.Check; no test project, §10): a fixed
+    // vector pins the format the frontend must reproduce; sign → verify round trip; expired, tampered and foreign-key tokens fail.
+    public static void Check()
+    {
+        void Expect(bool ok, string what) { if (!ok) throw new InvalidOperationException($"Preview token self-check failed: {what}."); }
+        const string key = "smk-check-key";
+        Expect(Token(key, 1800000000) == "1800000000.g8DptM-wXQpr39hNec2KCejIvN_0vg8W5kTxkp4Wsss", "fixed vector");
+        const long now = 1800000000;
+        var token = Token(key, now + 3600);
+        Expect(Valid(key, token, now), "round trip");
+        Expect(!Valid(key, token, now + 3600) && !Valid(key, token, now + 7200), "expired token accepted");
+        var sig = token[(token.IndexOf('.') + 1)..];
+        Expect(!Valid(key, $"{now + 7200}.{sig}", now), "tampered exp accepted");
+        Expect(!Valid(key, token[..^1] + (token[^1] == 'A' ? 'B' : 'A'), now), "tampered signature accepted");
+        Expect(!Valid("other-key", token, now), "foreign key accepted");
+        Expect(!Valid(key, null, now) && !Valid(key, "", now) && !Valid(key, sig, now) && !Valid(key, "+" + token, now), "malformed token accepted");
+    }
 }

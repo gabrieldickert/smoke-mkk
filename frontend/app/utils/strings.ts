@@ -162,6 +162,9 @@ export const strings = {
   // PM after R-F4: <title> and og:title of every subpage (form pages, legal pages, 404/error); the
   // home page keeps the §6 site title.
   'title.page': '{heading} – Smoke MKK',
+  // §6 Preview (R-F5): the fixed badge while unpublished content is shown, and its exit link.
+  'preview.badge': 'Vorschau: Du siehst unveröffentlichte Inhalte.',
+  'preview.exit': 'Vorschau beenden',
 } as const
 
 // Splits a §6 template around one `{…}` placeholder, so the part inside can be rendered as a link

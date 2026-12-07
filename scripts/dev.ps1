@@ -83,7 +83,7 @@ Write-Host "LocalDB running, database $database ready"
 
 # 3. Umbraco (unattended install, uSync import and the seeder run on startup). The LocalDB
 #    connection string lives in backend/appsettings.Development.json; secrets come from here.
-$apiVars = 'UMBRACO_ADMIN_NAME', 'UMBRACO_ADMIN_EMAIL', 'UMBRACO_ADMIN_PASSWORD', 'DELIVERY_API_KEY', 'VENDON_API_KEY', 'VENDON_BASE_URL', 'VENDON_POLL_SECONDS', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM', 'IMAGING_HMAC_KEY'
+$apiVars = 'UMBRACO_ADMIN_NAME', 'UMBRACO_ADMIN_EMAIL', 'UMBRACO_ADMIN_PASSWORD', 'DELIVERY_API_KEY', 'VENDON_API_KEY', 'VENDON_BASE_URL', 'VENDON_POLL_SECONDS', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM', 'IMAGING_HMAC_KEY', 'SITE_URL'
 if (Test-Port $apiPort) {
     Write-Host "port $apiPort is busy; assuming Umbraco already runs"
 } else {

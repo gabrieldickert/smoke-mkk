@@ -8,7 +8,7 @@ export default defineEventHandler(async (event) => {
   if (!SLUG.test(slug)) throw createError({ statusCode: 404, statusMessage: 'Not Found' })
   let page
   try {
-    page = await getFormPage(slug)
+    page = await getFormPage(event, slug)
   } catch (e) {
     // Status only: the error object carries the request options (and with them the Api-Key header).
     const status = (e as { statusCode?: number; status?: number }).statusCode ?? (e as { status?: number }).status

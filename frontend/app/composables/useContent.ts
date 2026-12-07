@@ -1,7 +1,14 @@
 // Page texts from Umbraco via the Nitro content route (server/api/_content, docs/PLAN.md §5.1).
 // Fetched during SSR and shipped in the payload; on client navigation the browser asks Nitro, never
 // /umbraco/delivery. One key per node, so the layout and a page share a single request.
-import type { BannerContent, HomeContent, JobContent, LegalContent, SettingsContent } from '#shared/types/content'
+import type {
+  BannerContent,
+  HomeContent,
+  JobContent,
+  LegalContent,
+  PreviewState,
+  SettingsContent,
+} from '#shared/types/content'
 
 interface ContentTypes {
   home: HomeContent
@@ -10,6 +17,7 @@ interface ContentTypes {
   datenschutz: LegalContent
   banner: BannerContent
   jobs: JobContent[]
+  preview: PreviewState // §5.5: whether this visitor sees drafts (the smk_preview cookie)
 }
 
 export function useContent<K extends keyof ContentTypes>(type: K) {

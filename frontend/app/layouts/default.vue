@@ -14,9 +14,14 @@ const reduceMotion = useReducedMotion()
 const { data: settings } = await useContent('settings')
 // §5.3 A3: the published banner, if any (text "" = none). A failed read just shows no strip.
 const { data: banner } = await useContent('banner')
+// §5.5 preview (R-F5): true while this visitor carries a valid smk_preview cookie. SSR forwards the
+// cookie to the content route, so the badge and its bottom padding are in the first HTML (no shift).
+const { data: preview } = await useContent('preview')
+const previewActive = computed(() => preview.value?.active === true)
 const instagram = computed(() => settings.value?.instagramUrl || null)
 const email = computed(() => settings.value?.contactEmail || null)
-const GA_ID = computed(() => gaId(settings.value?.gaMeasurementId))
+// §5.5: no analytics while previewing — GA counts as unset (no banner, no gtag, track() no-ops).
+const GA_ID = computed(() => (previewActive.value ? null : gaId(settings.value?.gaMeasurementId)))
 // Unknown settings (Umbraco unreachable) keep the 18+ question on: the safe default.
 const ageGate = computed(() => settings.value?.ageGateEnabled ?? true)
 
@@ -194,6 +199,7 @@ function toTop(e: MouseEvent) {
     <footer
       id="kontakt"
       class="scroll-mt-[var(--header-h)] bg-bar px-6 py-16 lg:px-[clamp(1.5rem,5vw,4.75rem)] lg:py-24"
+      :class="{ 'pb-32 sm:pb-24': previewActive }"
     >
       <div class="mx-auto flex max-w-[90rem] items-center justify-between gap-10">
         <p aria-hidden="true" class="footer-decor hidden lg:block">
@@ -257,6 +263,25 @@ function toTop(e: MouseEvent) {
         </p>
       </div>
     </footer>
+
+    <!-- §5.5 preview badge (R-F5): only while drafts are shown. Fixed bottom left above the smoke
+         (z 1100/1250), below the skip link (1300) and the dialog's top layer. Dark purple on Yellow
+         (--accent-foreground on --accent) 10.7:1; the exit link is ≥ 44 px with a dark focus ring
+         (the site's Pink ring is 2.4:1 on Yellow) that stays inside the badge. A plain <a>: the full
+         request lets the server middleware delete the cookie. Rendered by SSR and never animated, so
+         no layout shift and nothing to switch off under reduced motion; the footer's bottom padding
+         grows while it shows (in the bar's colour), so the footer links are never covered. -->
+    <div
+      v-if="previewActive"
+      class="fixed bottom-3 left-3 z-[1280] flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-x-3 rounded-2xl bg-accent py-1.5 pr-1.5 pl-4 text-sm font-bold text-accent-foreground shadow-lg shadow-black/40 sm:text-base"
+    >
+      <p class="py-2">{{ S['preview.badge'] }}</p>
+      <a
+        href="?preview=off"
+        class="-ml-2 inline-flex min-h-11 items-center rounded-xl px-3 underline decoration-2 underline-offset-4 transition-colors duration-200 hover:bg-accent-foreground/10 focus-visible:outline-accent-foreground motion-reduce:transition-none"
+        >{{ S['preview.exit'] }}</a
+      >
+    </div>
 
     <ScrollSmoke v-if="motionOk" />
     <SmokeIntro v-if="smoke" :hold="!gateClosed" @done="smoke = false" />

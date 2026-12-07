@@ -5,13 +5,14 @@
 // server: the browser only ever sees the mapped texts.
 import type { H3Event } from 'h3'
 
+// The event goes into every reader: with a valid preview cookie it reads drafts, uncached (§5.5).
 const readers = {
-  home: () => getHome(),
-  settings: () => getSettings(),
-  impressum: () => getLegal('impressum'),
-  datenschutz: () => getLegal('datenschutz'),
-  banner: () => getBanner(),
-  jobs: () => getJobs(),
+  home: (e: H3Event) => getHome(e),
+  settings: (e: H3Event) => getSettings(e),
+  impressum: (e: H3Event) => getLegal(e, 'impressum'),
+  datenschutz: (e: H3Event) => getLegal(e, 'datenschutz'),
+  banner: (e: H3Event) => getBanner(e),
+  jobs: (e: H3Event) => getJobs(e),
 } as const
 
 export default defineEventHandler(async (event: H3Event) => {
@@ -19,7 +20,7 @@ export default defineEventHandler(async (event: H3Event) => {
   const read = type && Object.hasOwn(readers, type) ? readers[type] : null
   if (!read) throw createError({ statusCode: 404, statusMessage: 'Not Found' })
   try {
-    return await read()
+    return await read(event)
   } catch (e) {
     // Status only: the error object carries the request options (and with them the Api-Key header).
     const status = (e as { statusCode?: number; status?: number }).statusCode ?? (e as { status?: number }).status

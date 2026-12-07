@@ -67,3 +67,8 @@ export interface JobContent {
   scope: string
   body: string // rich text markup
 }
+
+// §5.5 (R-F5): GET /api/_content/preview — true while the request carries a valid preview cookie.
+export interface PreviewState {
+  active: boolean
+}

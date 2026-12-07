@@ -1,0 +1,20 @@
+{
+  "$schema": "../../umbraco-package-schema.json",
+  "name": "Smoke MKK Preview",
+  "allowTelemetry": false,
+  "extensions": [
+    {
+      "type": "workspaceActionMenuItem",
+      "kind": "previewOption",
+      "alias": "Smoke.PreviewOption.Site",
+      "name": "Smoke MKK Site Preview Option",
+      "forWorkspaceActions": "Umb.WorkspaceAction.Document.SaveAndPreview",
+      "overwrites": "Umb.Document.WorkspaceActionMenuItem.SaveAndPreview",
+      "weight": 101,
+      "meta": {
+        "label": "Speichern und Vorschau",
+        "urlProviderAlias": "smokePreview"
+      }
+    }
+  ]
+}
