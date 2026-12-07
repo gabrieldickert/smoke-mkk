@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Umbraco.Cms.Core.Models;
 using Umbraco.Cms.Core.Scoping;
 using Umbraco.Cms.Core.Services;
@@ -366,5 +367,354 @@ class ProductNodes(IContentService content, IContentTypeService types, ICoreScop
                 if (node.GetValue<string>("productKey") is { Length: > 0 } key)
                     map.TryAdd(key, (node.Id, node.GetValue("lastSeen") as DateTime?));
         return map;
+    }
+}
+
+// docs/PLAN.md §5.7 (R-B8 = Pflichtenheft ST7, "keine Doppelpflege"): Vendon is the source of the master data it owns. Every
+// `interval` (15 min; the first pass `firstDelay` = 2 min after start) this reads Vendon's location and machine lists through
+// the poller's named client and writes the Vendon-owned fields — location: vendonLocationId, street, postalCode, city, lat,
+// lng, vendonStatus; machine: number, vendonId, vendonName, vendonStatus. Those are Label (read-only) in the backoffice; every
+// other field is the editor's and is written only when the backend creates the node. Unknown machines become unpublished
+// nodes (under a new unpublished location when their Vendon location is unknown); nothing is ever published for the first
+// time, deleted or unpublished; a node with an editor's pending draft is only saved, never published. Each changed value is
+// logged at Information as `node · field · old → new`.
+// Failure behaviour like the poller's: a failed or unreadable Vendon answer (403 included) skips the whole pass with one
+// Warning and the next try is `interval` later — a partial list never marks anything as gone.
+// ponytail: reads every location and machine node per pass (≈ 70); fine for thousands. A machine moved to another Vendon
+// location is only logged (§5.7); moving nodes automatically comes when that happens often.
+class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeService types, ICoreScopeProvider scopes,
+    ILogger<VendonSync> log, TimeSpan firstDelay, TimeSpan interval) : BackgroundService
+{
+    public const string StatusNew = "Neu aus Vendon – wartet auf Freigabe";
+    public const string StatusGone = "In Vendon nicht mehr vorhanden";
+    const int SuperUser = -1;
+    const int PageSize = 100;
+    readonly HashSet<string> logged = new(StringComparer.Ordinal);   // notes logged once per process
+
+    // §5.7 "Vendon input": only these fields are read; every value is checked for its JSON type (untrusted input).
+    record Page([property: JsonPropertyName("result")] List<JsonElement>? Result, [property: JsonPropertyName("paging")] Paging? Paging);
+    record Paging([property: JsonPropertyName("total")] int? Total);
+    record VLocation(int Id, string? Address, decimal? Lat, decimal? Lng);
+    record VMachine(int Id, string Name, int? LocationId, bool Inactive, string? PictureUrl);
+    public record Address(string Street, string PostalCode, string City);
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        log.LogInformation("Vendon sync started, first pass in {Delay} s, then every {Interval} min.", firstDelay.TotalSeconds, interval.TotalMinutes);
+        try
+        {
+            await Task.Delay(firstDelay, ct);
+            while (true)
+            {
+                try { await PassAsync(ct); }
+                catch (Exception e) when (!ct.IsCancellationRequested) { log.LogWarning("Vendon sync pass failed: {Error}: {Message}", e.GetType().Name, e.Message); }
+                await Task.Delay(interval, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    async Task PassAsync(CancellationToken ct)
+    {
+        var client = http.CreateClient("vendon");
+        if (await FetchAsync(client, "location", ct) is not { } locationRows || await FetchAsync(client, "machine", ct) is not { } machineRows) return;
+        var vLocations = new Dictionary<int, VLocation>();
+        foreach (var l in locationRows.Select(ReadLocation).OfType<VLocation>()) vLocations.TryAdd(l.Id, l);
+        var vMachines = new Dictionary<int, VMachine>();
+        foreach (var m in machineRows.Select(ReadMachine).OfType<VMachine>())
+        {
+            if (Number(m.Name) is not { } number)
+                Once($"prefix {m.Id}", () => log.LogInformation("Vendon sync: Vendon machine {VendonId} '{Name}' has no [NN] prefix; skipped.", m.Id, m.Name));
+            else if (!vMachines.TryAdd(number, m))
+                Once($"dup {number} {m.Id}", () => log.LogWarning("Vendon sync: [{Number}] is listed twice in Vendon ({First}, {Second}); the first one counts.", number, vMachines[number].Id, m.Id));
+        }
+        if (vMachines.Count == 0)
+        {
+            log.LogWarning("Vendon sync: no Vendon machine with a [NN] prefix; pass skipped, nothing marked as gone.");
+            return;
+        }
+        Apply(vLocations, vMachines);
+    }
+
+    // Every page of one list route (`?limit=&offset=`, paging.total); null = the pass is skipped (already logged).
+    async Task<List<JsonElement>?> FetchAsync(HttpClient client, string route, CancellationToken ct)
+    {
+        var rows = new List<JsonElement>();
+        try
+        {
+            for (var page = 0; page < 100; page++)
+            {
+                using var response = await client.GetAsync($"{route}?limit={PageSize}&offset={rows.Count}", ct);
+                if (!response.IsSuccessStatusCode)
+                {
+                    log.LogWarning("Vendon sync: {Route} answered {StatusCode}; pass skipped.", route, (int)response.StatusCode);
+                    return null;
+                }
+                var body = await response.Content.ReadFromJsonAsync<Page>(ct);
+                if (body?.Result is null)
+                {
+                    log.LogWarning("Vendon sync: {Route} answered without a result list; pass skipped.", route);
+                    return null;
+                }
+                rows.AddRange(body.Result);
+                if (body.Result.Count == 0 || rows.Count >= (body.Paging?.Total ?? 0)) return rows;
+            }
+            log.LogWarning("Vendon sync: {Route} has more than 100 pages; pass skipped.", route);
+            return null;
+        }
+        catch (Exception e) when ((e is HttpRequestException or TaskCanceledException or JsonException) && !ct.IsCancellationRequested)
+        {
+            log.LogWarning("Vendon sync: {Route} request failed: {Error}; pass skipped.", route, e.GetType().Name);
+            return null;
+        }
+    }
+
+    static VLocation? ReadLocation(JsonElement e) =>
+        e.ValueKind == JsonValueKind.Object && Vendon.Int(Prop(e, "id")) is { } id
+            ? new VLocation(id, Str(Prop(e, "address")), Dec(Prop(Prop(e, "gps"), "lat")), Dec(Prop(Prop(e, "gps"), "lon")))
+            : null;
+
+    static VMachine? ReadMachine(JsonElement e) =>
+        e.ValueKind == JsonValueKind.Object && Vendon.Int(Prop(e, "id")) is { } id && Str(Prop(e, "name")) is { } name
+            ? new VMachine(id, name, Vendon.Int(Prop(e, "location_id")), Prop(e, "inactive") is { ValueKind: JsonValueKind.True }, Str(Prop(e, "picture_url")))
+            : null;
+
+    static JsonElement? Prop(JsonElement? e, string name) =>
+        e is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(name, out var v) ? v : null;
+    static string? Str(JsonElement? e) => e is { ValueKind: JsonValueKind.String } s && s.GetString() is { } t && !string.IsNullOrWhiteSpace(t) ? t : null;
+    static decimal? Dec(JsonElement? e) => e switch
+    {
+        { ValueKind: JsonValueKind.Number } n when n.TryGetDecimal(out var d) => d,
+        { ValueKind: JsonValueKind.String } t when decimal.TryParse(t.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) => d,
+        _ => null,
+    };
+
+    // One pass over the content tree, in one scope (one transaction, one cache refresh at the end).
+    void Apply(Dictionary<int, VLocation> vLocations, Dictionary<int, VMachine> vMachines)
+    {
+        var watch = Stopwatch.StartNew();
+        var locationType = types.Get("location");
+        var machineType = types.Get("machine");
+        var list = content.GetRootContent().FirstOrDefault(c => c.ContentType.Alias == "locationList");
+        if (locationType?.PropertyTypeExists("vendonLocationId") != true || machineType?.PropertyTypeExists("vendonStatus") != true || list is null)
+        {
+            Once("types", () => log.LogWarning("Vendon sync skipped: location/machine document types without the §5.7 fields, or no locationList; is the uSync import done?"));
+            return;
+        }
+        var allLocations = All(locationType.Id);
+        var allMachines = All(machineType.Id);
+        var locations = allLocations.Where(l => !l.Trashed).OrderBy(l => l.Id).ToList();
+        // A Label value is kept on a backoffice save, but a Management API save that leaves the property out clears it (R-B8
+        // finding). So a machine without a number is matched by its vendonId, then by the [NN] of its vendonName, and gets the
+        // number back below — instead of being taken for unknown and created a second time.
+        int NumberOf(IContent m) => m.GetValue<int>("number") is var n and > 0 ? n
+            : vMachines.FirstOrDefault(p => p.Value.Id == m.GetValue<int>("vendonId")).Key is var byId and > 0 ? byId
+            : Number(m.GetValue<string>("vendonName")) ?? 0;
+        var numbered = allMachines.Select(m => (Node: m, Number: NumberOf(m))).Where(m => m.Number > 0).ToList();
+        var machines = numbered.Where(m => !m.Node.Trashed).OrderBy(m => m.Node.Id).ToList();
+        // A machine in the recycle bin still counts as known, so the editor's delete is not undone by recreating it.
+        var known = numbered.Select(m => m.Number).ToHashSet();
+        var changed = 0;
+        var created = 0;
+
+        using var scope = scopes.CreateCoreScope();
+
+        // Locations. vendonLocationId, when empty, is backfilled from the location's machines (most common Vendon location_id).
+        var children = machines.ToLookup(m => m.Node.ParentId, m => m.Number);
+        var vendonLocationOf = new Dictionary<int, int>();   // location node id → Vendon location id
+        var byVendonLocation = new Dictionary<int, IContent>();
+        foreach (var location in locations)
+        {
+            var vid = location.GetValue<int>("vendonLocationId") is var stored and > 0 ? stored
+                : MostCommon(children[location.Id].Select(n => vMachines.GetValueOrDefault(n)?.LocationId));
+            if (vid is not { } id)
+            {
+                Once($"nolocation {location.Id}", () => log.LogWarning("Vendon sync: {Node} matches no Vendon location (none of its machines is in Vendon); left alone.", Name(location)));
+                continue;
+            }
+            vendonLocationOf[location.Id] = id;
+            if (!byVendonLocation.TryAdd(id, location))
+                Once($"twice {id}", () => log.LogWarning("Vendon sync: {Node} and {Other} both belong to Vendon location {VendonLocationId}; new machines go under the first.", Name(byVendonLocation[id]), Name(location), id));
+            List<(string, object?)> owned = [("vendonLocationId", id)];
+            if (vLocations.TryGetValue(id, out var v))
+            {
+                if (ParseAddress(v.Address) is { } a) owned.AddRange([("street", a.Street), ("postalCode", a.PostalCode), ("city", a.City)]);
+                else Once($"address {id} {v.Address}", () => log.LogWarning("Vendon sync: address of Vendon location {VendonLocationId} not understood ('{Address}'); street, postal code and city left alone.", id, v.Address));
+                if (v.Lat is { } lat && v.Lng is { } lng) owned.AddRange([("lat", Coordinate(lat)), ("lng", Coordinate(lng))]);
+                owned.Add(("vendonStatus", Status(location, gone: false)));
+            }
+            else owned.Add(("vendonStatus", StatusGone));
+            changed += Write(location, owned);
+        }
+
+        // Machines, matched by number. Gone = no longer listed, or inactive in Vendon.
+        foreach (var (machine, number) in machines)
+        {
+            if (!vMachines.TryGetValue(number, out var v))
+            {
+                changed += Write(machine, [("number", number), ("vendonStatus", StatusGone)]);
+                continue;
+            }
+            if (machine.GetValue<int>("vendonId") is var old and > 0 && old != v.Id)
+                log.LogWarning("Vendon sync: {Node} had Vendon id {Old}, Vendon lists [{Number}] as {New}; Vendon wins.", Name(machine), old, number, v.Id);
+            if (v.LocationId is { } at && vendonLocationOf.TryGetValue(machine.ParentId, out var here) && at != here)
+                Once($"moved {number} {at}", () => log.LogWarning("Vendon sync: {Node} is at Vendon location {VendonLocationId} in Vendon but under {Parent} here; left where it is.",
+                    Name(machine), at, locations.FirstOrDefault(l => l.Id == machine.ParentId) is { } p ? Name(p) : machine.ParentId.ToString(CultureInfo.InvariantCulture)));
+            changed += Write(machine, [("number", number), ("vendonId", v.Id), ("vendonName", v.Name), ("vendonStatus", Status(machine, v.Inactive))]);
+        }
+
+        // New Vendon machines: unpublished nodes, under the location of their Vendon location or under a new unpublished one.
+        var slugs = allLocations.Select(l => l.GetValue<string>("slug")?.Trim()).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (number, v) in vMachines.Where(p => !known.Contains(p.Key)).OrderBy(p => p.Key))
+        {
+            if (v.Inactive) { Once($"inactive {number}", () => log.LogInformation("Vendon sync: [{Number}] is new but inactive in Vendon; not created.", number)); continue; }
+            if (v.LocationId is not { } at || !vLocations.TryGetValue(at, out var vl))
+            {
+                Once($"orphan {number}", () => log.LogWarning("Vendon sync: [{Number}] has no known Vendon location; not created.", number));
+                continue;
+            }
+            if (!byVendonLocation.TryGetValue(at, out var parent))
+            {
+                if (ParseAddress(vl.Address) is not { } a)
+                {
+                    Once($"newaddress {at}", () => log.LogWarning("Vendon sync: [{Number}] needs a new location, but the address of Vendon location {VendonLocationId} is not understood ('{Address}'); not created.", number, at, vl.Address));
+                    continue;
+                }
+                parent = content.Create($"SMOKE {a.City}", list.Id, "location", SuperUser);
+                var slug = Slug(a.City, slugs);
+                slugs.Add(slug);
+                parent.SetValue("slug", slug);
+                parent.SetValue("street", a.Street);
+                parent.SetValue("postalCode", a.PostalCode);
+                parent.SetValue("city", a.City);
+                if (vl.Lat is { } lat && vl.Lng is { } lng)
+                {
+                    parent.SetValue("lat", Coordinate(lat));
+                    parent.SetValue("lng", Coordinate(lng));
+                    parent.SetValue("googleMapsUrl", string.Create(CultureInfo.InvariantCulture, $"https://www.google.com/maps/search/?api=1&query={Coordinate(lat)},{Coordinate(lng)}"));
+                }
+                parent.SetValue("vendonLocationId", at);
+                parent.SetValue("vendonStatus", StatusNew);
+                content.Save(parent, SuperUser);
+                byVendonLocation[at] = parent;
+                created++;
+                log.LogInformation("Vendon sync: created location {Node} for Vendon location {VendonLocationId}, unpublished.", Name(parent), at);
+            }
+            var label = Label(v.Name);
+            var node = content.Create(label.Length > 0 ? $"Automat {number} {label}" : $"Automat {number}", parent, "machine", SuperUser);
+            node.SetValue("number", number);
+            node.SetValue("label", label);
+            node.SetValue("vendonId", v.Id);
+            node.SetValue("vendonName", v.Name);
+            if (v.PictureUrl is { } picture) node.SetValue("pictureUrl", picture.Trim());
+            node.SetValue("vendonStatus", StatusNew);
+            content.Save(node, SuperUser);
+            known.Add(number);
+            created++;
+            log.LogInformation("Vendon sync: created machine {Node} (Vendon {VendonId}) under {Parent}, unpublished.", Name(node), v.Id, Name(parent));
+        }
+
+        scope.Complete();
+        log.LogInformation("Vendon sync done: {Locations} Vendon locations, {Machines} numbered Vendon machines; {Changed} values changed, {Created} nodes created in {Elapsed:F1} s.",
+            vLocations.Count, vMachines.Count, changed, created, watch.Elapsed.TotalSeconds);
+    }
+
+    // Writes the owned values that differ; logs each; publishes again only a published node without a pending draft.
+    int Write(IContent node, List<(string Alias, object? Value)> owned)
+    {
+        var diff = owned.Where(o => Show(node.GetValue(o.Alias)) != Show(o.Value)).ToList();
+        if (diff.Count == 0) return 0;
+        var republish = node.Published && !node.Edited;   // read before SetValue: an editor's pending draft stays a draft
+        foreach (var (alias, value) in diff)
+        {
+            log.LogInformation("Vendon sync: {Node} · {Field} · {Old} → {New}", Name(node), alias, Show(node.GetValue(alias)), Show(value));
+            node.SetValue(alias, value);
+        }
+        content.Save(node, SuperUser);
+        if (republish && content.Publish(node, ["*"], SuperUser) is { Success: false } result)
+            log.LogWarning("Vendon sync: {Node} saved but not published again: {Result}.", Name(node), result.Result);
+        return diff.Count;
+    }
+
+    // §5.7: gone → "In Vendon nicht mehr vorhanden"; else a published node has no status, and an unpublished one keeps "Neu …"
+    // (a gone status is cleared when the machine is back).
+    static string? Status(IContent node, bool gone) =>
+        gone ? StatusGone : node.Published ? null : node.GetValue<string>("vendonStatus") is { Length: > 0 } s && s != StatusGone ? s : null;
+
+    List<IContent> All(int typeId)
+    {
+        var result = new List<IContent>();
+        for (long page = 0, total = 1; page * 500 < total; page++)
+            result.AddRange(content.GetPagedOfType(typeId, page, 500, out total, scopes.CreateQuery<IContent>()));
+        return result;
+    }
+
+    void Once(string key, Action write) { if (logged.Add(key)) write(); }
+    static string Name(IContent node) => $"{node.Name} ({node.Id})";
+    static string Show(object? v) => v switch
+    {
+        null => "",
+        decimal d => d.ToString("0.######", CultureInfo.InvariantCulture),
+        IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+        _ => v.ToString()?.Trim() ?? "",
+    };
+    static int? MostCommon(IEnumerable<int?> ids) =>
+        ids.OfType<int>().GroupBy(i => i).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => (int?)g.Key).FirstOrDefault();
+
+    // §3: coordinates are Vendon's GPS rounded to 5 decimals (≈ 1 m); also keeps them inside the 6 decimals Umbraco stores.
+    public static decimal Coordinate(decimal d) => Math.Round(d, 5, MidpointRounding.AwayFromZero);
+
+    // §5.7 address parse, verbatim; no match → null (the caller leaves the fields alone and warns).
+    static readonly Regex AddressPattern = new(@"^\s*(?<street>.+?),\s*(?<zip>\d{5})\s+(?<city>.+?)(?:,\s*(?:Germany|Deutschland))?\s*$",
+        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    public static Address? ParseAddress(string? address) =>
+        address is not null && AddressPattern.Match(address) is { Success: true } m
+            ? new Address(m.Groups["street"].Value.Trim(), m.Groups["zip"].Value, m.Groups["city"].Value.Trim())
+            : null;
+
+    // "[02] Poststraße 33, 63607 Wächtersbach (Grün)" → 2; a name without the [NN] prefix → null.
+    public static int? Number(string? name) =>
+        name is not null && Regex.Match(name, @"^\s*\[(\d{1,4})\]", RegexOptions.CultureInvariant) is { Success: true } m
+            && int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) is var n and > 0 ? n : null;
+
+    // The trailing "(…)" of a Vendon machine name → the label of a new machine node; none → "".
+    public static string Label(string name) =>
+        Regex.Match(name, @"\(([^()]*)\)\s*$", RegexOptions.CultureInvariant) is { Success: true } m ? m.Groups[1].Value.Trim() : "";
+
+    // A unique slug from the city, like the §3 slugs: umlauts folded (ä → ae, ß → ss), other accents dropped, lower case, runs
+    // of anything else → "-"; on a collision with `taken` (every location's slug, ignoring case) "-2", "-3", ….
+    public static string Slug(string city, IReadOnlySet<string> taken)
+    {
+        var s = city.ToLowerInvariant().Replace("ä", "ae").Replace("ö", "oe").Replace("ü", "ue").Replace("ß", "ss");
+        s = string.Concat(s.Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark));
+        s = Regex.Replace(s, "[^a-z0-9]+", "-").Trim('-');
+        if (s.Length == 0) s = "location";
+        var slug = s;
+        for (var i = 2; taken.Contains(slug); i++) slug = $"{s}-{i}";
+        return slug;
+    }
+
+    // Startup self-check (like Vendon.CheckAvailability; no test project, §10): the §5.7 address parse on today's Vendon
+    // shapes, the [NN] prefix and label, slug folding with collisions, coordinate rounding. A mismatch throws.
+    public static void Check()
+    {
+        var failed = new List<string>();
+        void Expect(bool ok, string what) { if (!ok) failed.Add(what); }
+        Expect(ParseAddress(" Fellenerstraße 52, 97775 Burgsinn") == new Address("Fellenerstraße 52", "97775", "Burgsinn"), "address with leading space");
+        Expect(ParseAddress("Alte Dorfstraße 2a, 63584 Gründau, Germany") == new Address("Alte Dorfstraße 2a", "63584", "Gründau"), "address with Germany");
+        Expect(ParseAddress("Am Engelbach 20, 36043 Fulda-Bronnzell, Deutschland ") == new Address("Am Engelbach 20", "36043", "Fulda-Bronnzell"), "address with Deutschland");
+        Expect(ParseAddress("Rodgau") is null && ParseAddress("Hauptstr. 1, 6311 Rodgau") is null && ParseAddress(null) is null, "address without a postal code accepted");
+        Expect(Number("[02] Poststraße 33, 63607 Wächtersbach (Grün)") == 2 && Number("[41] Fellenerstraße 52, 97775 Burgsinn") == 41, "[NN] prefix");
+        Expect(Number("OMS GmbH-Weiskirchen_Defekt") is null && Number("Automat [12]") is null && Number("[00] x") is null && Number(null) is null, "name without prefix accepted");
+        Expect(Label("[02] Poststraße 33, 63607 Wächtersbach (Grün)") == "Grün", "label");
+        Expect(Label("[17] Hindenburgstraße 7, 63637 Jossgrund (Halfway House unten) ") == "Halfway House unten", "label with spaces");
+        Expect(Label("[41] Fellenerstraße 52, 97775 Burgsinn") == "", "label without brackets");
+        var taken = new HashSet<string>(["waechtersbach", "waechtersbach-2", "fulda"], StringComparer.OrdinalIgnoreCase);
+        Expect(Slug("Fulda-Bronnzell", taken) == "fulda-bronnzell", "slug");
+        Expect(Slug("Bad Soden-Salmünster", taken) == "bad-soden-salmuenster" && Slug("Lohr a. Main", taken) == "lohr-a-main", "slug folding");
+        Expect(Slug("Wächtersbach", taken) == "waechtersbach-3" && Slug("FULDA", taken) == "fulda-2", "slug collision");
+        Expect(Slug("Großkrotzenburg", taken) == "grosskrotzenburg" && Slug("Montbéliard", taken) == "montbeliard", "slug ß and accents");
+        Expect(Coordinate(50.1477849m) == 50.14778m && Coordinate(9.6444703m) == 9.64447m, "coordinate rounding");
+        if (failed.Count > 0) throw new InvalidOperationException("Vendon sync self-check failed: " + string.Join("; ", failed));
     }
 }

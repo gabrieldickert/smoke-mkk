@@ -158,6 +158,15 @@ if (vendonConfigured)
     builder.Services.AddHostedService(sp => new VendonPoller(sp.GetRequiredService<PublishedSite>(),
         sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ILogger<VendonPoller>>(),
         TimeSpan.FromSeconds(pollSeconds), stock, sp.GetRequiredService<ProductNodes>()));
+// §5.7 master-data sync (R-B8 = ST7): every 15 minutes, the first pass 2 minutes after start, through the same named client.
+// VENDON_SYNC_DELAY_SECONDS / VENDON_SYNC_SECONDS move both for a check (minimum 0 s / 60 s); production keeps the defaults.
+VendonSync.Check();   // throws before the host starts if the address parse, [NN]/label extraction or slug rule disagrees with §5.7
+var syncDelay = int.TryParse(cfg["VENDON_SYNC_DELAY_SECONDS"], out var sd) ? Math.Max(0, sd) : 120;
+var syncSeconds = int.TryParse(cfg["VENDON_SYNC_SECONDS"], out var ss) ? Math.Max(60, ss) : 900;
+if (vendonConfigured)
+    builder.Services.AddHostedService(sp => new VendonSync(sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<IContentService>(),
+        sp.GetRequiredService<IContentTypeService>(), sp.GetRequiredService<Umbraco.Cms.Core.Scoping.ICoreScopeProvider>(),
+        sp.GetRequiredService<ILogger<VendonSync>>(), TimeSpan.FromSeconds(syncDelay), TimeSpan.FromSeconds(syncSeconds)));
 
 var app = builder.Build();
 
