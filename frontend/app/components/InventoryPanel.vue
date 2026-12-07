@@ -8,7 +8,9 @@ import {
   type Availability,
   type Category,
   type Inventory,
+  type InventoryItem,
   type Location,
+  type SearchProduct,
   type SearchHit,
 } from '~/utils/api'
 import { track } from '~/utils/analytics'
@@ -52,20 +54,33 @@ const state = ref<'idle' | 'loading' | 'error' | 'ready'>('idle')
 const inventory = ref<Inventory | null>(null)
 let controller: AbortController | null = null
 
-// Product search hits (§4.3 F31): machine id → matching in-stock product names, from the last
-// completed `GET /api/search`; empty while the query is shorter than 2 characters. Declared before
-// the machine watcher below, which reads it synchronously (immediate).
+// Product search hits (§4.3 F31, §5.2 B10): machine id → matching products with traffic light and
+// price (sold out included), from the last completed `GET /api/search`; empty while the query is
+// shorter than 2 characters. Declared before the machine watcher below, which reads it
+// synchronously (immediate).
 const hits = ref<SearchHit[]>([])
 const hitMachines = computed(() => new Map(hits.value.map((h) => [h.machineId, h.products])))
+// A hit that can be bought now (§5.2: "the frontend ranks machines with an available match first").
+const inStock = (a: Availability) => a === 'Available' || a === 'Low'
+const hasInStockHit = (machineId: number) =>
+  !!hitMachines.value.get(machineId)?.some((p) => inStock(p.availability))
+
+// Site photo (ST6, R-F2): hidden for good after an `error`, reset with every location change
+// (the watcher below; declared first because that watcher runs immediately).
+const sitePhotoFailed = ref(false)
 
 // The picked machine (§4.3 F15): a new location preselects its first machine (API order, by label);
-// with product hits (F31) the first of its machines that has one.
+// with product hits (F31) the first of its machines with an in-stock hit, else with any hit.
 const machineId = ref<number | null>(null)
 watch(
   () => props.location?.id,
   () => {
     const machines = props.location?.machines ?? []
-    machineId.value = (machines.find((m) => hitMachines.value.has(m.id)) ?? machines[0])?.id ?? null
+    machineId.value =
+      (machines.find((m) => hasInStockHit(m.id)) ??
+        machines.find((m) => hitMachines.value.has(m.id)) ??
+        machines[0])?.id ?? null
+    sitePhotoFailed.value = false
     // F44: GA4 event (a no-op without consent); the slug only, nothing about the visitor.
     if (props.location) track('location_opened', { location: props.location.slug })
   },
@@ -108,6 +123,42 @@ const photo = computed(() => {
   return { url: m.pictureUrl, alt }
 })
 
+// Site details (§5.2 ST4/ST6/ST8, §6 "New for R2"). Each is null when the editor left it empty, so
+// a location without them renders no element and no gap. `?.`/`??`: an R1 backend omits the keys.
+const sitePhoto = computed(() =>
+  props.location?.photoUrl && !sitePhotoFailed.value
+    ? { url: props.location.photoUrl, alt: fill(S['location.photoAlt'], { place: placeName(props.location) }) }
+    : null,
+)
+// Plain text with line breaks (rendered with white-space: pre-line); CR LF folded to LF.
+const note = computed(() => props.location?.note?.replace(/\r\n?/g, '\n').trim() || null)
+const access = computed(() => {
+  const a = props.location?.access
+  const text = a?.text?.trim() || null
+  if (a?.kind === 'Always') return S['access.always']
+  if (a?.kind === 'OpeningHours')
+    return text ? fill(S['access.openingHours'], { text }) : S['access.openingHoursNoText']
+  if (a?.kind === 'Other') return text // §6 access.other: the editor's text as is
+  return null
+})
+
+// §6 item.selection: "Nr. 12, 13"; null when Vendon gives no slot numbers (no badge).
+const selection = (i: InventoryItem) =>
+  i.selections?.length ? fill(S['item.selection'], { list: i.selections.join(', ') }) : null
+
+// Category chips (B9, R-F2): `Alle` + one toggle per category present on this machine. Multi-select;
+// none selected = `Alle` pressed = every category. Combined with the text filter (AND). Per machine,
+// cleared with `filter` below.
+const chips = ref<Category[]>([])
+const categories = computed(() =>
+  (Object.keys(CATEGORY_LABEL) as Category[]).filter((c) =>
+    inventory.value?.items.some((i) => i.category === c),
+  ),
+)
+const toggleChip = (c: Category) => {
+  chips.value = chips.value.includes(c) ? chips.value.filter((x) => x !== c) : [...chips.value, c]
+}
+
 // Detail-view filter (§4.3 F32): folded substring on the item name, client-side only. Per machine —
 // cleared below whenever `machineId` changes (another machine, another location, `panel.back`).
 // The list view's place `query` is a separate ref and stays untouched.
@@ -120,6 +171,7 @@ watch(
     inventory.value = null
     photoFailed.value = false
     filter.value = ''
+    chips.value = []
     if (id == null) {
       state.value = 'idle'
       return
@@ -144,10 +196,14 @@ onUnmounted(() => {
 })
 
 // Within a category, sold-out items last (§4.3). Array#sort is stable, so the API's name order stays.
-// The F32 filter narrows the items; groups left empty vanish. `summary` below counts unfiltered.
+// The F32 filter and the chips narrow the items (AND); groups left empty vanish. `summary` below
+// counts unfiltered.
 const groups = computed(() => {
   const q = fold(filter.value)
-  const items = (inventory.value?.items ?? []).filter((i) => !q || fold(i.name).includes(q))
+  const items = (inventory.value?.items ?? []).filter(
+    (i) =>
+      (!q || fold(i.name).includes(q)) && (!chips.value.length || chips.value.includes(i.category)),
+  )
   return (Object.keys(CATEGORY_LABEL) as Category[])
     .map((category) => ({
       category,
@@ -227,6 +283,8 @@ watch(query, (q) => {
 
 // Union of place matches and locations with a machine in the hits, in the usual order. With a
 // known position the list is sorted by distance (nearest first), otherwise API order (name).
+// §5.2: locations with an in-stock product hit come first (stable, so the order above holds
+// within each rank).
 const filtered = computed(() => {
   const q = fold(query.value)
   const matches = q
@@ -235,15 +293,29 @@ const filtered = computed(() => {
       )
     : props.locations
   const d = props.distances
-  return d ? [...matches].sort((a, b) => (d.get(a.id) ?? 0) - (d.get(b.id) ?? 0)) : matches
+  const sorted = d ? [...matches].sort((a, b) => (d.get(a.id) ?? 0) - (d.get(b.id) ?? 0)) : matches
+  if (!hits.value.length) return sorted
+  const rank = (l: Location) => Number(!l.machines.some((m) => hasInStockHit(m.id)))
+  return [...sorted].sort((a, b) => rank(a) - rank(b))
 })
 
-// The names line of a row that is in the list only because of a product hit: all hit names over
-// the location's machines, deduplicated, joined with " · " (§4.3 F31). "" for place matches.
-const productsLine = (l: Location) => {
+// The matched products of a row that is in the list only because of a product hit (§4.3 F31,
+// §6 R2: dot + word + price): over the location's machines, one entry per name, best availability
+// first (§5.2 order: Available, Low, Unknown, SoldOut, then name). [] for place matches.
+const AVAILABILITY_ORDER: Record<Availability, number> = { Available: 0, Low: 1, Unknown: 2, SoldOut: 3 }
+const productHits = (l: Location): SearchProduct[] => {
   const q = fold(query.value)
-  if (!q || placeMatch(l, q)) return ''
-  return [...new Set(l.machines.flatMap((m) => hitMachines.value.get(m.id) ?? []))].join(' · ')
+  if (!q || placeMatch(l, q)) return []
+  const all = l.machines
+    .flatMap((m) => hitMachines.value.get(m.id) ?? [])
+    .filter((p) => typeof p === 'object') // an R1 backend still sends bare names: ignored, no crash
+    .sort(
+      (a, b) =>
+        (AVAILABILITY_ORDER[a.availability] ?? 9) - (AVAILABILITY_ORDER[b.availability] ?? 9) ||
+        a.name.localeCompare(b.name, 'de'),
+    )
+  const seen = new Set<string>()
+  return all.filter((p) => !seen.has(p.name) && !!seen.add(p.name))
 }
 
 // §6 geo.distance: one decimal, de-DE ("3,2 km"), straight line.
@@ -381,9 +453,29 @@ const STOCK: Record<Exclude<Availability, 'Unknown'>, { label: string; text: str
   Low: { label: S['stock.low'], text: 'text-warning', dot: 'bg-warning' },
   SoldOut: { label: S['stock.soldOut'], text: 'text-destructive-foreground', dot: 'bg-destructive' },
 }
+// Badge for an availability, null for Unknown (no light, B13) or anything unexpected.
+const stockOf = (a: Availability) => (a === 'Unknown' ? null : (STOCK[a] ?? null))
 
 const price = (cents: number) =>
   (cents / 100).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
+
+// Category chip (B9, R-F2), ≥ 44 px, the site's Pink focus ring (base :focus-visible). Small text,
+// so no Pink fill (§4.3 CI contrast rule): pressed = Pink border + faint Pink wash + check mark
+// (ui-ux-pro-max "Color Only": shape, not hue alone); Off White text on both, ≥ 12:1.
+// Unpressed border Off White at 40 % (3.4:1 on the page background).
+const chip = (pressed: boolean) => [
+  'inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full border-2 px-4 text-sm font-bold text-foreground transition-colors duration-200',
+  pressed ? 'border-primary bg-primary/15' : 'border-foreground/40 hover:border-foreground/70',
+]
+const CHECK = {
+  class: '-ml-1 size-4 shrink-0',
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  'stroke-width': 2.5,
+  'stroke-linecap': 'round',
+  'stroke-linejoin': 'round',
+} as const
 
 // §6 geo.nearest badge. Small text, so not on a Pink fill (§4.3 CI contrast rule): Off White on a
 // faint Pink wash with a Pink border; the outlined machine-count pill next to it has no wash.
@@ -396,6 +488,15 @@ const muted = 'inline-flex shrink-0 items-center rounded-full border border-bord
 // with its sticky heading flush at the edge (F17/F18); the location list adds its own pt-2.
 const scrollBox =
   'mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-border/60 md:pr-3 [scrollbar-gutter:stable]'
+// R-F2: the detail view scrolls as one below the name. With note, access line, site photo, picker,
+// chips and filter above the stock, a list-only scroll box was squeezed to ~0 px in the ~680 px
+// desktop panel. -mx-3 px-3: room inside the clip for focus rings, the picker's selection ring
+// and check badge (overflow-x would otherwise scroll or cut them); also the F16 gap before the
+// scrollbar. No top padding, so the sticky group headings stick flush (F17). On phones the panel
+// has no fixed height, so this box simply grows with the page. `relative`: the picker's visually
+// hidden radios (absolute) must scroll with their tiles, or keyboard focus jumps the box.
+const detailBox =
+  'relative -mx-3 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 pb-1 [scrollbar-gutter:stable]'
 </script>
 
 <template>
@@ -403,7 +504,7 @@ const scrollBox =
        inside (no card fill), so every contrast below is measured on --background #12182a. -->
   <div
     ref="panel"
-    class="relative flex h-full flex-col overflow-hidden rounded-card border-2 border-foreground bg-background px-6 pt-6 pb-7 text-foreground md:px-7"
+    class="relative flex h-full flex-col overflow-hidden rounded-card border-2 border-foreground bg-background px-4 pt-6 pb-7 text-foreground min-[375px]:px-6 md:px-7"
   >
     <p role="status" class="sr-only">{{ announcement }}</p>
     <!-- List ↔ detail and location ↔ location cross-fade: arrive decelerating, leave accelerating
@@ -444,7 +545,9 @@ const scrollBox =
             </h3>
             <span v-if="location.id === nearestId" :class="badge">{{ S['geo.nearest'] }}</span>
           </div>
-          <div class="flex flex-wrap items-center justify-between gap-x-4">
+          <!-- R-F2: back button and name stay put; everything below scrolls as one (detailBox). -->
+          <div :class="detailBox">
+          <div class="mt-1 flex flex-wrap items-center justify-between gap-x-4">
             <address class="py-1 text-sm not-italic text-muted-foreground">
               {{ address(location) }}
             </address>
@@ -471,6 +574,42 @@ const scrollBox =
               </svg>
             </a>
           </div>
+          <!-- §6 access.* (ST8): a fine-line Pink clock (CI icon rule; decorative, the words carry
+               it) and Off White text (15:1); "Zugang" visually hidden, so a screen reader hears what
+               the line is. Absent when the editor chose nothing. -->
+          <p v-if="access" class="flex items-start gap-2 py-0.5 text-sm">
+            <svg
+              class="mt-px size-4 shrink-0 text-primary"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+            <span class="min-w-0 break-words"><span class="sr-only">{{ S['access.label'] }}: </span>{{ access }}</span>
+          </p>
+          <!-- ST4 note: muted (7.1:1 on the page background), the editor's line breaks kept
+               (pre-line), long words wrap instead of widening the panel. -->
+          <p v-if="note" class="mt-1 text-sm whitespace-pre-line break-words text-muted-foreground">{{ note }}</p>
+          <!-- ST6 site photo, like the F28 machine photo: the box is reserved before it loads
+               (full width, 16:9, at most 11 rem tall; object-cover crops), lazy, gone for good after
+               an error (ui-ux-pro-max "Content Jumping", "Lazy Loading", descriptive alt). -->
+          <img
+            v-if="sitePhoto"
+            :src="sitePhoto.url"
+            :alt="sitePhoto.alt"
+            loading="lazy"
+            decoding="async"
+            width="960"
+            height="540"
+            class="mt-3 aspect-video max-h-44 w-full shrink-0 rounded-3xl border border-edge bg-muted object-cover"
+            @error="sitePhotoFailed = true"
+          />
 
           <!-- Machine picker (§4.3 F15; F41 machine cards), only at 2+ machines: native radios, so
                Tab enters the group at the checked machine and the arrow keys switch (and load)
@@ -484,7 +623,9 @@ const scrollBox =
                tile, just outside the selection ring. -->
           <fieldset v-if="location.machines.length > 1" class="mt-2">
             <legend class="text-sm font-bold">{{ S['panel.machinePicker'] }}</legend>
-            <div class="mt-2.5 flex gap-2.5">
+            <!-- Below 375 px (with the panel's px-4 there) five 44 px tiles + 8 px gaps fill the
+                 252 px content box exactly at 320 px; the tiles never go below 44 px. -->
+            <div class="mt-2.5 flex gap-2 min-[375px]:gap-2.5">
               <label
                 v-for="(m, i) in location.machines"
                 :key="m.id"
@@ -542,7 +683,7 @@ const scrollBox =
               :initial="reduceMotion ? false : { opacity: 0 }"
               :animate="{ opacity: 1, transition: { duration: reduceMotion ? 0 : 0.2, ease: 'easeOut' } }"
               :exit="{ opacity: 0, transition: { duration: reduceMotion ? 0 : 0.15, ease: 'easeIn' } }"
-              class="flex min-h-0 flex-1 flex-col"
+              class="flex flex-col"
             >
               <!-- Machine photo (F28): the box is reserved from the intrinsic 3:4 ratio (width/height
                    attributes + aspect-ratio), so nothing jumps when it loads; left-aligned like the
@@ -559,6 +700,43 @@ const scrollBox =
                 class="mt-3 aspect-[3/4] h-48 w-auto shrink-0 self-start rounded-3xl border border-edge bg-muted object-cover"
                 @error="photoFailed = true"
               />
+              <!-- Category chips (B9, R-F2) above the filter: a labelled group of native toggle
+                   buttons (aria-pressed), wrapping instead of clipping (ui-ux-pro-max "Chip
+                   Collection Reflow"); 8 px gaps between 44 px targets. While the machine loads, the
+                   label and one empty chip-height row hold the place, so the field below does not
+                   jump when the chips arrive ("Content Jumping"). -->
+              <div
+                v-if="state === 'loading' || (state === 'ready' && categories.length)"
+                role="group"
+                aria-labelledby="panel-chips-label"
+                class="mt-3"
+              >
+                <p id="panel-chips-label" class="text-sm font-bold">{{ S['panel.chips.label'] }}</p>
+                <div class="mt-1 flex min-h-11 flex-wrap gap-2">
+                  <template v-if="state === 'ready'">
+                    <button
+                      type="button"
+                      :aria-pressed="!chips.length"
+                      :class="chip(!chips.length)"
+                      @click="chips = []"
+                    >
+                      <svg v-if="!chips.length" v-bind="CHECK" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7" /></svg>
+                      {{ S['panel.chips.all'] }}
+                    </button>
+                    <button
+                      v-for="c in categories"
+                      :key="c"
+                      type="button"
+                      :aria-pressed="chips.includes(c)"
+                      :class="chip(chips.includes(c))"
+                      @click="toggleChip(c)"
+                    >
+                      <svg v-if="chips.includes(c)" v-bind="CHECK" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7" /></svg>
+                      {{ CATEGORY_LABEL[c] }}
+                    </button>
+                  </template>
+                </div>
+              </div>
               <!-- F32 filter field: same look and ≥ 44 px as the list's search field (ui-ux-pro-max
                    "Input Labels": visible label, placeholder only as an example). Always present in
                    the detail view, so the stock below neither jumps nor loses the field while a
@@ -587,7 +765,7 @@ const scrollBox =
                 <p v-if="stale" class="font-bold">{{ S['panel.stale'] }}</p>
               </div>
 
-              <div :class="scrollBox" :aria-busy="state === 'loading'">
+              <div class="mt-3 border-t border-border/60" :aria-busy="state === 'loading'">
                 <p v-if="state === 'error'" class="pt-2 text-destructive-foreground">
                   {{ S['panel.error'] }}
                 </p>
@@ -604,21 +782,21 @@ const scrollBox =
                     {{ S['panel.search.noResults'] }}
                   </p>
                   <section v-for="group in groups" :key="group.category" class="mb-5 last:mb-0">
-                    <!-- Sticky inside the panel's scroll box, so five groups stay orientable (ui-ux-pro-max).
+                    <!-- Sticky inside the detail scroll box, so five groups stay orientable (ui-ux-pro-max).
                          F17: it must hide everything scrolling under it. The box has no top padding
                          (sticky insets are measured from the padding edge), so top-0 sticks flush at
-                         the box's top; md:-mr-3 md:pr-3 bleeds its background over the F16 right gap. The
+                         the box's top; -mx-3 px-3 bleeds its background over the box's side padding. The
                          hairline stays on unstuck too: a plain group rule, the same line as the rows'
                          dividers, and no browser-specific "stuck" query. -->
                     <h4
-                      class="kicker sticky top-0 z-10 mb-1 border-b border-border/60 bg-background py-1.5 text-xs text-muted-foreground md:-mr-3 md:pr-3"
+                      class="kicker sticky top-0 z-10 -mx-3 mb-1 border-b border-border/60 bg-background px-3 py-1.5 text-xs text-muted-foreground"
                     >
                       {{ group.label }}
                     </h4>
                     <ul class="divide-y divide-border/60">
                       <motion.li
                         v-for="(item, index) in group.items"
-                        :key="item.productId"
+                        :key="item.productKey ?? item.name"
                         :initial="reduceMotion ? false : { opacity: 0, y: 8 }"
                         :animate="{ opacity: 1, y: 0 }"
                         :transition="{ duration: 0.25, delay: reduceMotion ? 0 : index * 0.04 }"
@@ -632,9 +810,24 @@ const scrollBox =
                              its line (ui-ux-pro-max "Compact label layout"). The stock badge (dot +
                              §6 stock.* word, no count since F39) is one unbreakable unit ("Compact
                              Label Overflow"). Sold out = the whole row muted and sorted last, no
-                             strike-through; muted-foreground on the page background 7.1:1. -->
+                             strike-through; muted-foreground on the page background 7.1:1.
+                             §6 item.selection (B7, R-F2): the slot numbers as a small outlined pill
+                             after the name, inside the name column, so it wraps with the name and
+                             never pushes the price; inline-block, so it moves to the next line whole
+                             and only breaks inside when it is wider than the column. The label is
+                             in `title` (pointer) and as visually hidden text (screen readers; an
+                             aria-label on a plain span is not reliably read). -->
                         <span class="min-w-0 flex-1">
-                          <span class="block font-medium leading-snug break-words">{{ item.name }}</span>
+                          <span class="block font-medium leading-snug break-words"
+                            >{{ item.name
+                            }}<template v-if="selection(item)"
+                              >{{ ' ' }}<span
+                                :title="S['item.selection.label']"
+                                class="ml-0.5 inline-block max-w-full rounded-full border border-foreground/30 px-1.5 align-[0.0625rem] text-xs leading-[1.125rem] font-medium text-muted-foreground tabular-nums"
+                                ><span class="sr-only">{{ S['item.selection.label'] }}: </span>{{ selection(item) }}</span
+                              ></template
+                            ></span
+                          >
                           <span
                             v-if="item.availability !== 'Unknown'"
                             :class="[
@@ -659,6 +852,7 @@ const scrollBox =
               </div>
             </motion.div>
           </AnimatePresence>
+          </div>
         </template>
 
         <template v-else>
@@ -741,17 +935,40 @@ const scrollBox =
                       <span v-if="l.id === nearestId" :class="badge">{{ S['geo.nearest'] }}</span>
                     </span>
                     <span class="block text-base text-muted-foreground">{{ address(l) }}</span>
-                    <!-- F31: the matching products of a row that is here only because of a product
-                         hit; one line, ellipsis, the full list in `title` (ui-ux-pro-max "Truncation":
-                         ellipsis plus a way to the full text). muted-foreground on the page background 7.1:1.
-                         contain-inline-size: the nowrap text must not count towards the panel's
-                         min-content width, or the phone grid column grows past the viewport. -->
-                    <span
-                      v-if="productsLine(l)"
-                      class="block truncate text-base text-muted-foreground contain-inline-size"
-                      :title="productsLine(l)"
-                      >{{ productsLine(l) }}</span
-                    >
+                    <!-- F31 + §6 R2: the matching products of a row that is here only because of a
+                         product hit, one line each: name, then traffic light (dot + stock.* word,
+                         never colour alone) and price as one unbreakable unit pushed to the right;
+                         when name and unit do not fit one line the unit wraps below the name
+                         (flex-wrap), so nothing is truncated or squeezed. Spans only: a button holds
+                         phrasing content. Sold out: name muted (7.1:1). -->
+                    <span v-if="productHits(l).length" class="mt-1 block space-y-0.5">
+                      <span
+                        v-for="p in productHits(l)"
+                        :key="p.name"
+                        class="flex flex-wrap items-baseline gap-x-2 text-sm leading-snug"
+                      >
+                        <span
+                          :class="[
+                            'min-w-0 break-words',
+                            p.availability === 'SoldOut' ? 'text-muted-foreground' : 'font-medium',
+                          ]"
+                          >{{ p.name }}</span
+                        >
+                        <span class="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap tabular-nums">
+                          <span
+                            v-if="stockOf(p.availability)"
+                            :class="['flex items-center gap-1.5', stockOf(p.availability)!.text]"
+                          >
+                            <span
+                              :class="['size-2 shrink-0 rounded-full', stockOf(p.availability)!.dot]"
+                              aria-hidden="true"
+                            />
+                            {{ stockOf(p.availability)!.label }}
+                          </span>
+                          <span class="font-bold">{{ price(p.priceCents) }}</span>
+                        </span>
+                      </span>
+                    </span>
                   </span>
                   <span
                     v-if="distance(l.id)"

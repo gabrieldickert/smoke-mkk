@@ -1,6 +1,10 @@
-// Types mirror docs/PLAN.md §5 verbatim. Do not add fields here; the contract is the PM's.
+// Types mirror docs/PLAN.md §5 with the §5.2 (R2) changes verbatim. Do not add fields here; the
+// contract is the PM's.
 
 export type Category = "Vape" | "Tobacco" | "Accessory" | "Drink" | "Snack" | "Other";   // Other since B7: no keyword matched
+
+export type AccessKind = "Always" | "OpeningHours" | "Other";
+export interface Access { kind: AccessKind; text: string | null }   // ST8
 
 export interface Location {   // one map marker (B5)
   id: number;
@@ -13,27 +17,32 @@ export interface Location {   // one map marker (B5)
   lng: number;
   googleMapsUrl: string | null;
   machines: Machine[];   // active machines only, never empty; sorted by label, then id
+  note: string | null;        // ST4 "Hinweis zum Aufstellort", plain text, may contain line breaks
+  access: Access | null;      // ST8; null when the editor chose nothing
+  photoUrl: string | null;    // ST6 site photo: ready-to-use URL built by the server (≤ 960 px wide, WebP), site-relative (/media/…)
 }
 
 export interface Machine {    // one vending machine; the id the inventory routes take
   id: number;
   label: string;         // "" when it is the only machine at its location, else e.g. "Grün", "Driving Range"
-  pictureUrl: string | null;   // absolute URL of a photo of this machine (B6); null for most machines
+  pictureUrl: string | null;   // prefers the editor's uploaded photo (server-built URL, ≤ 960 px, WebP) over the Vendon URL text field; null for most machines
 }
 
 export type Availability = "Available" | "Low" | "SoldOut" | "Unknown";   // B12 traffic light, §4.2; never a count. Unknown: B13, list older than VENDON_STALE_MINUTES
 
 export interface InventoryItem {   // one Vendon stock item on this machine (B7); no images
-  productId: number;     // Vendon stock_id
+  productKey: string;    // NF6: the folded cleaned name (§4.2 Fold) — stable, unique within the list, no Vendon id leaves the server
   name: string;          // Vendon name without the "SM:" prefix
   category: Category;    // keyword rule, §4.2
   availability: Availability;   // B12: replaces quantity; stock counts never reach the browser
   priceCents: number;    // >= 0, lowest slot price
+  selections: number[];  // B7: slot numbers ("Wahlnummern") of every priced row in the group, distinct, ascending; [] when Vendon gives none
 }
 
-export interface SearchHit {   // B9: a machine whose current stock matches a product search
+export interface SearchProduct { name: string; priceCents: number; availability: Availability }
+export interface SearchHit {  // B10: now with traffic light and price, sold-out included
   machineId: number;
-  products: string[];    // matching in-stock product names, sorted, at most 5
+  products: SearchProduct[];  // matches, sorted Available, Low, Unknown, SoldOut, then name; at most 5; Unknown when that machine's list is stale (same rule as the inventory route)
 }
 
 export interface Inventory {

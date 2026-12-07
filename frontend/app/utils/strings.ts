@@ -43,7 +43,17 @@ export const strings = {
   'panel.search.label': 'Produkt in diesem Automaten',
   'panel.search.placeholder': 'z. B. Red Bull',
   'panel.search.noResults': 'Nichts gefunden. Probier einen anderen Begriff.',
+  'panel.chips.label': 'Kategorie', // R2: group label of the category chips (B9)
+  'panel.chips.all': 'Alle',
   'location.machineCount': '{n} Automaten',
+  'location.photoAlt': 'Foto vom Standort {place}',
+  // §6 "New for R2": access line (ST8). access.other is the editor's text as is, so it has no key.
+  'access.label': 'Zugang', // visually hidden prefix for screen readers
+  'access.always': 'Rund um die Uhr geöffnet',
+  'access.openingHours': 'Zu den Öffnungszeiten von {text}',
+  'access.openingHoursNoText': 'Zu den Öffnungszeiten des Geschäfts', // §6 access.openingHours without text
+  'item.selection': 'Nr. {list}', // list joined with ", "
+  'item.selection.label': 'Wahlnummer am Automaten',
   'search.label': 'PLZ, Ort oder Produkt',
   'search.placeholder': 'z. B. 63607, Wächtersbach oder Elfbar',
   'search.noResults': 'Da steht noch keiner. Schau auf der Karte, welcher Automat am nächsten ist.',
@@ -84,6 +94,7 @@ export const strings = {
   'consent.necessary': 'Nur notwendige',
   'notFound.title': "Diese Seite gibt's nicht.",
   'notFound.link': 'Zur Startseite',
+  'error.title': "Da ist gerade etwas schiefgelaufen. Versuch's gleich noch mal.", // every status but 404 (R-F2)
 } as const
 
 // §6 machines.alt: {farbe} per carousel colour key (§5.1 machineSlide.color).

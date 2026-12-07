@@ -418,8 +418,9 @@ function jumpToMap() {
            ui-ux-pro-max "Viewport Units"), so the block fits on screen once scrolled to; 30rem
            floor for short windows, 52rem cap for tall ones. Below md the panel grows with the page. -->
       <!-- amount "some" (F24): on a phone this block is ~2.3 screens tall, so a 20 % threshold left
-           the map hidden when the section was reached. -->
-      <Reveal amount="some" class="mt-8 grid gap-6 md:grid-cols-5">
+           the map hidden when the section was reached. grid-cols-1 = minmax(0, 1fr): without a
+           template the implicit column sized to the panel's min-content and overflowed at 320 px. -->
+      <Reveal amount="some" class="mt-8 grid grid-cols-1 gap-6 md:grid-cols-5">
         <!-- Skip link first in DOM order, visible on focus at the map card's top-right (the zoom
              control owns the top-left); z-10 in this relative box stacks it above the isolated map
              wrapper and its Leaflet panes. Same look as the page's skip link. -->

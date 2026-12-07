@@ -26,6 +26,18 @@ export default defineNuxtConfig({
     deliveryApiKey: '',
   },
 
+  // NF4 security headers on every response (R-F2). CSP and HSTS come with Caddy (docs/PLAN.md §10).
+  routeRules: {
+    '/**': {
+      headers: {
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Permissions-Policy': 'geolocation=(self), camera=(), microphone=(), payment=()',
+      },
+    },
+  },
+
   app: {
     // The alpha's route fade (App.vue <Transition name="fade" mode="out-in">, main.css .fade-*).
     pageTransition: { name: 'fade', mode: 'out-in' },
