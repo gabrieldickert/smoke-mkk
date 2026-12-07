@@ -102,7 +102,7 @@ builder.Services.AddRateLimiter(o =>
             RateLimitPartition.GetFixedWindowLimiter("route " + Forms.KindOf(c.Request.Path),
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
 });
-// The client IP behind Nuxt (PM decision, R-B4): X-Forwarded-For only (no proto/host), one hop, and only from a peer that
+// The client IP behind Nuxt (PM decision, R-B4): X-Forwarded-For, one hop, and only from a peer that
 // is loopback (dev: Nuxt on the same machine) or in a private range (the compose network; api publishes no host port, so
 // only web reaches it). Nuxt overwrites the header with its own socket peer's IP. Any other peer, or a request without the
 // header, keeps the socket IP. Runs first in the pipeline (before UseUmbraco), so the limiter sees the forwarded address.
@@ -110,9 +110,10 @@ builder.Services.AddRateLimiter(o =>
 // fronts web, Nuxt forwards Caddy's client IP (Caddy sets X-Forwarded-For, Nuxt passes its peer = Caddy on) — then either
 // let Nuxt forward the header it got from Caddy and set ForwardLimit 2 with Caddy as a known proxy, or pin KnownProxies to
 // the web container's address.
+// R-FX1: Nuxt also sends host and proto so the backoffice's OpenIddict redirect_uri matches the browser's address (:5174/umbraco failed with "redirect_uri is not valid for this host").
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
 {
-    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
+    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedHost | ForwardedHeaders.XForwardedProto;
     o.ForwardLimit = 1;
     o.KnownProxies.Clear();
     o.KnownIPNetworks.Clear();
