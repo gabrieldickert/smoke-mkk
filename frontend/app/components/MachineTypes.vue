@@ -16,7 +16,11 @@ import { useRotation } from '~/utils/rotation'
 import { fill, machineColourWord, strings as S } from '~/utils/strings'
 import type { MachineSlide } from '#shared/types/content'
 
-const props = defineProps<{ title: string; lead: string; slides: MachineSlide[] }>()
+// rule: the closing section rule; off when this is the page's last section (§5.6, R-F6: the
+// footer bar follows, and the spacing comes from the bottom padding instead).
+const props = withDefaults(defineProps<{ title: string; lead: string; slides: MachineSlide[]; rule?: boolean }>(), {
+  rule: true,
+})
 
 type Icon = 'vape' | 'bag' | 'cup'
 interface Slide {
@@ -90,6 +94,7 @@ const stroke = (s: Slide) => (s.key.startsWith('bunt') ? `url(#${gradientId})` :
     aria-roledescription="Karussell"
     :aria-label="title"
     class="relative overflow-x-clip pt-[clamp(4.5rem,7.8vw,7rem)] text-center"
+    :class="{ 'pb-16': !rule }"
     :style="{ '--slide-dir': dir }"
     v-on="listeners"
   >
@@ -226,7 +231,7 @@ const stroke = (s: Slide) => (s.key.startsWith('bunt') ? `url(#${gradientId})` :
 
     <p class="sr-only" :aria-live="playing ? 'off' : 'polite'" aria-atomic="true">{{ status }}</p>
 
-    <div class="mx-auto max-w-[82rem] px-4 sm:px-6">
+    <div v-if="rule" class="mx-auto max-w-[82rem] px-4 sm:px-6">
       <hr class="mt-[clamp(4.5rem,8.3vw,7.5rem)] border-0 border-t border-foreground" />
     </div>
   </section>

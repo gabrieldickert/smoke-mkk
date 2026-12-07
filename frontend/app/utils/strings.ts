@@ -4,8 +4,9 @@
 // PM's to add to §6 first. Editor texts (hero, slider, USP, carousel titles, section heads, footer
 // claim, legal pages) come from Umbraco instead (§5.1).
 export const strings = {
-  // §6 html title / meta description: the head defaults live in nuxt.config.ts (fallback when
-  // the `home` node is unavailable).
+  // §6 html title: the head default (nuxt.config.ts imports it) and, per §5.6, the hidden <h1> when
+  // the hero is off and `home` has no metaTitle. The meta description default lives in nuxt.config.ts.
+  'html.title': 'Smoke MKK - Vapes, Drinks, Snacks & More!',
   'skipLink': 'Zum Inhalt springen',
   'header.logo.alt': 'Smoke MKK',
   'header.home': 'Home',
@@ -162,6 +163,12 @@ export const strings = {
   // PM after R-F4: <title> and og:title of every subpage (form pages, legal pages, 404/error); the
   // home page keeps the §6 site title.
   'title.page': '{heading} – Smoke MKK',
+  // §5.6 (R-F6): the store finder always renders; without a homeLocationsSection block it uses these
+  // §6 values (the seed of locationsTitle / locationsKicker / locationsLead).
+  'section.locations': 'Find your spot',
+  'section.locations.kicker': 'Entdecke unsere Automaten-Standorte',
+  'section.locations.lead':
+    'Such dir einen Automaten in deiner Nähe aus und schau, ob deine Lieblingssachen verfügbar sind!',
   // §6 Preview (R-F5): the fixed badge while unpublished content is shown, and its exit link.
   'preview.badge': 'Vorschau: Du siehst unveröffentlichte Inhalte.',
   'preview.exit': 'Vorschau beenden',

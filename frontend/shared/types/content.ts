@@ -7,25 +7,46 @@ export interface MachineSlide {
   lead: string
 }
 
-export interface HomeContent {
-  metaTitle: string
-  metaDescription: string
+// §5.6 (R-F6): the home page's sections, one element type each, `type` = the element type alias.
+// The content route sends only the blocks that render: in editor order, active ones only, the
+// first of each type.
+export interface HeroSection {
+  type: 'homeHeroSection'
   heroKicker: string
   heroLogoAlt: string
+}
+export interface SliderSection {
+  type: 'homeSliderSection'
   sliderLead: string
-  sliderTail: string
   sliderWords: string[]
+  sliderTail: string
   heroLead: string
   heroCta: string
+}
+export interface UspSection {
+  type: 'homeUspSection'
   uspTitle: string
   uspLead: string
   uspItems: string[]
+}
+export interface MachinesSection {
+  type: 'homeMachinesSection'
   insideTitle: string
   insideLead: string
   machineSlides: MachineSlide[]
+}
+export interface LocationsSection {
+  type: 'homeLocationsSection'
   locationsTitle: string
   locationsKicker: string
   locationsLead: string
+}
+export type HomeSection = HeroSection | SliderSection | UspSection | MachinesSection | LocationsSection
+
+export interface HomeContent {
+  metaTitle: string
+  metaDescription: string
+  sections: HomeSection[]
 }
 
 export interface SettingsContent {

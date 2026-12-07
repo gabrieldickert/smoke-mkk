@@ -9,6 +9,7 @@ import type {
   BannerContent,
   FormPageContent,
   HomeContent,
+  HomeSection,
   JobContent,
   LegalContent,
   SettingsContent,
@@ -37,31 +38,64 @@ async function delivery<T>(path: string, preview = false): Promise<T> {
   })
 }
 
-function mapHome(item: Item): HomeContent {
-  const p = item.properties ?? {}
-  const blocks = (p.machineSlides as { items?: { content?: Item }[] } | null)?.items ?? []
-  return {
-    metaTitle: str(p.metaTitle),
-    metaDescription: str(p.metaDescription),
-    heroKicker: str(p.heroKicker),
-    heroLogoAlt: str(p.heroLogoAlt),
+// Block List items (machineSlides, §5.6 sections): `{ content: { contentType, properties } }`.
+const blockItems = (v: unknown) => (v as { items?: { content?: Item }[] } | null)?.items ?? []
+
+// §5.6: one mapper per element type, each reading today's aliases (§5.1).
+const SECTION_MAPPERS: { [T in HomeSection['type']]: (p: Props) => Extract<HomeSection, { type: T }> } = {
+  homeHeroSection: (p) => ({ type: 'homeHeroSection', heroKicker: str(p.heroKicker), heroLogoAlt: str(p.heroLogoAlt) }),
+  homeSliderSection: (p) => ({
+    type: 'homeSliderSection',
     sliderLead: str(p.sliderLead),
-    sliderTail: str(p.sliderTail),
     sliderWords: strings(p.sliderWords),
+    sliderTail: str(p.sliderTail),
     heroLead: str(p.heroLead),
     heroCta: str(p.heroCta),
+  }),
+  homeUspSection: (p) => ({
+    type: 'homeUspSection',
     uspTitle: str(p.uspTitle),
     uspLead: str(p.uspLead),
     uspItems: strings(p.uspItems),
+  }),
+  homeMachinesSection: (p) => ({
+    type: 'homeMachinesSection',
     insideTitle: str(p.insideTitle),
     insideLead: str(p.insideLead),
-    machineSlides: blocks.map((b) => {
+    machineSlides: blockItems(p.machineSlides).map((b) => {
       const s = b.content?.properties ?? {}
       return { color: choice(s.color), title: str(s.title), lead: str(s.lead) }
     }),
+  }),
+  homeLocationsSection: (p) => ({
+    type: 'homeLocationsSection',
     locationsTitle: str(p.locationsTitle),
     locationsKicker: str(p.locationsKicker),
     locationsLead: str(p.locationsLead),
+  }),
+}
+
+// §5.6 rules: editor order; `active === false` skipped (missing counts as on); only the first block
+// of each type; unknown element types skipped. homeLocationsSection has no `active`, so it is never
+// skipped. A missing homeLocationsSection is the page's to add (it renders at the end, §6 fallbacks).
+function mapSections(blocks: Item[]): HomeSection[] {
+  const seen = new Set<string>()
+  const out: HomeSection[] = []
+  for (const { contentType, properties: p = {} } of blocks) {
+    if (!contentType || !Object.hasOwn(SECTION_MAPPERS, contentType) || seen.has(contentType)) continue
+    seen.add(contentType)
+    if (p.active === false) continue
+    out.push(SECTION_MAPPERS[contentType as HomeSection['type']](p))
+  }
+  return out
+}
+
+function mapHome(item: Item): HomeContent {
+  const p = item.properties ?? {}
+  return {
+    metaTitle: str(p.metaTitle),
+    metaDescription: str(p.metaDescription),
+    sections: mapSections(blockItems(p.sections).map((b) => b.content ?? {})),
   }
 }
 

@@ -2,10 +2,12 @@
 // Umbraco's Delivery API on the server only (server/utils/umbraco.ts), the §5 routes, the backoffice
 // and media are proxied to Umbraco (server/middleware/proxy.ts).
 import tailwindcss from '@tailwindcss/vite'
+import { strings } from './app/utils/strings'
 
 // §6 html title / meta description: the defaults for every page; index.vue replaces them with the
-// `home` node's metaTitle / metaDescription when Umbraco answers.
-const TITLE = 'Smoke MKK - Vapes, Drinks, Snacks & More!'
+// `home` node's metaTitle / metaDescription when Umbraco answers. The title lives in strings.ts,
+// because the home page's hidden <h1> falls back to it as well (§5.6).
+const TITLE = strings['html.title']
 const DESCRIPTION =
   'Vapes, Drinks und Snacks aus dem Automaten, rund um die Uhr. Alle Standorte zwischen Rodgau und Fulda, mit Bestand auf der Karte.'
 
