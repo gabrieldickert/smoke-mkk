@@ -71,6 +71,10 @@ builder.CreateUmbracoBuilder()
     .AddUrlProvider<PreviewUrls>()   // §5.5: preview URLs on the Nuxt site; normal URLs stay with Umbraco's default provider
     .Build();
 PreviewUrls.Check();   // throws before the host starts if token sign/verify disagrees with §5.5
+// R-B10: keys on the umbraco-data volume, so rebuilding the api container keeps backoffice sign-ins, form and preview tokens.
+// ponytail: keys sit unencrypted on that volume (startup warns "No XML encryptor configured"); fine while only the host and
+// the api container can read it. Upgrade: .ProtectKeysWithCertificate(...) with a certificate supplied through the environment.
+builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(builder.Environment.ContentRootPath, "umbraco", "Data", "DataProtection-Keys")));
 
 // §5 routes only: minimal-API JSON (camelCase by default) gets string enums. Umbraco's own controllers use their own
 // MVC JSON options and are not touched.
