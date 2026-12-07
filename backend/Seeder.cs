@@ -4,6 +4,8 @@ using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Models;
 using Umbraco.Cms.Core.Events;
 using Umbraco.Cms.Core.Models.Blocks;
+using Umbraco.Cms.Core.Models.Membership;
+using Umbraco.Cms.Core.Strings;
 using Umbraco.Cms.Core.Notifications;
 using Umbraco.Cms.Core.Serialization;
 using Umbraco.Cms.Core.Services;
@@ -20,7 +22,7 @@ public static class Seeder
 {
     const int SuperUser = -1;   // Umbraco's super user (Constants.Security.SuperUserId, obsolete as a name but the int APIs still take it)
 
-    public static void Run(IServiceProvider services)
+    public static async Task RunAsync(IServiceProvider services)
     {
         var log = services.GetRequiredService<ILoggerFactory>().CreateLogger("SmokeMkk.Cms.Seeder");
         if (services.GetRequiredService<IRuntimeState>().Level != RuntimeLevel.Run)
@@ -33,6 +35,43 @@ public static class Seeder
         Site(content, types, services.GetRequiredService<IJsonSerializer>(), log);
         Catalog(content, types, log);
         Forms(content, types, log);
+        await EditorGroup(services.GetRequiredService<IUserGroupService>(), services.GetRequiredService<IShortStringHelper>(), log);
+    }
+
+    // docs/PLAN.md §9.1 R-B5 (Pflichtenheft A4): the user group `Redakteur`, created once (guard: no group with alias
+    // `redakteur`; an editor's later changes to it are kept). Sections Inhalte + Medien only — no Benutzer, Einstellungen,
+    // Pakete — with access from the content and media roots and all languages; the document rights of Umbraco's Editors group
+    // minus the admin ones (public access, cultures and hostnames, permissions). The unattended admin stays Administrator.
+    static async Task EditorGroup(IUserGroupService groups, IShortStringHelper strings, ILogger log)
+    {
+        if (await groups.GetAsync("redakteur") is not null)
+        {
+            log.LogInformation("Editor group seed skipped: redakteur exists.");
+            return;
+        }
+        var group = new UserGroup(strings)
+        {
+            Alias = "redakteur",
+            Name = "Redakteur",
+            Icon = "icon-edit",
+            StartContentId = Constants.System.Root,
+            StartMediaId = Constants.System.Root,
+            HasAccessToAllLanguages = true,
+            Permissions = new HashSet<string>
+            {
+                "Umb.Document.Read", "Umb.Document.Create", "Umb.Document.Update", "Umb.Document.Delete", "Umb.Document.Move",
+                "Umb.Document.Duplicate", "Umb.Document.Sort", "Umb.Document.Publish", "Umb.Document.Unpublish",
+                "Umb.Document.Rollback", "Umb.Document.Notifications",
+                "Umb.Document.PropertyValue.Read", "Umb.Document.PropertyValue.Write",
+            },
+        };
+        // The stored aliases are "content" / "media"; the Management API shows them as Umb.Section.* — storing those names
+        // instead would grant a section no authorization check knows (every content route 403).
+        group.AddAllowedSection(Constants.Applications.Content);   // Inhalte
+        group.AddAllowedSection(Constants.Applications.Media);     // Medien
+        var result = await groups.CreateAsync(group, Constants.Security.SuperUserKey);
+        if (result.Success) log.LogInformation("Editor group seed: redakteur created.");
+        else log.LogWarning("Editor group seed failed: {Status}; the next start retries.", result.Status);
     }
 
     // docs/PLAN.md §5.4 (R-B4), three separate one-time seeds, each with its own guard, so they run once on an existing

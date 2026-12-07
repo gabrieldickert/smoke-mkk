@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -38,12 +39,15 @@ builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         ["Umbraco:CMS:Unattended:UnattendedUserEmail"] = cfg["UMBRACO_ADMIN_EMAIL"],
         ["Umbraco:CMS:Unattended:UnattendedUserPassword"] = cfg["UMBRACO_ADMIN_PASSWORD"],
         ["Umbraco:CMS:DeliveryApi:ApiKey"] = cfg["DELIVERY_API_KEY"],
-        // Without a configured key the installer generates one and writes it into appsettings.json (a secret in git, and a
-        // read-only file in the container). ponytail: a fresh key per process start, so every restart re-signs the §5.2 photo
-        // URLs and an old URL still cached (Nuxt ≤ 60 s) answers 400 until it expires; set Umbraco__CMS__Imaging__HMACSecretKey
-        // in the environment (it wins here) wherever that minute matters — production, before the first editor photo.
-        ["Umbraco:CMS:Imaging:HMACSecretKey"] = string.IsNullOrEmpty(cfg["Umbraco:CMS:Imaging:HMACSecretKey"])
-            ? Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)) : null,
+        // Signed image URLs (R-B5): IMAGING_HMAC_KEY is any string (dev.ps1 generates 32 random bytes as base64url); its UTF-8
+        // bytes are the key, so no format can fail Umbraco's byte[] binding. Set → crop URLs stay valid across restarts.
+        // Unset → Umbraco__CMS__Imaging__HMACSecretKey if present, else a fresh random key per process (without any key the
+        // installer would write one into appsettings.json: a secret in git, and a read-only file in the container).
+        // ponytail: with no key set, every restart re-signs the §5.2/§5.3 image URLs and an old URL still cached (Nuxt ≤ 60 s)
+        // answers 400 until it expires; set IMAGING_HMAC_KEY wherever that minute matters — production, before the first photo.
+        ["Umbraco:CMS:Imaging:HMACSecretKey"] = !string.IsNullOrWhiteSpace(cfg["IMAGING_HMAC_KEY"])
+            ? Convert.ToBase64String(Encoding.UTF8.GetBytes(cfg["IMAGING_HMAC_KEY"]!.Trim()))
+            : string.IsNullOrEmpty(cfg["Umbraco:CMS:Imaging:HMACSecretKey"]) ? Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)) : null,
         ["Umbraco:CMS:Global:Smtp:From"] = string.IsNullOrWhiteSpace(cfg["MAIL_FROM"]) ? Mail.DefaultFrom : cfg["MAIL_FROM"]!.Trim(),
         ["Umbraco:CMS:Global:Smtp:Host"] = smtpHost,
         ["Umbraco:CMS:Global:Smtp:Port"] = string.IsNullOrEmpty(smtpHost) ? null : smtpPort.ToString(CultureInfo.InvariantCulture),
@@ -80,14 +84,20 @@ builder.Services.AddHostedService<MailSender>();
 // forms (sliding window), then 60 per minute per form route in total. The per-IP limiter runs first, so a blocked client does
 // not use up the shared minute. IPs live only in the limiter's memory. The client IP is RemoteIpAddress after the forwarded
 // headers below, so behind Nuxt each visitor gets their own partition.
+// R-B5 (Pflichtenheft A4): the backoffice sign-in POST gets its own per-IP window, 10 per 10 minutes (sliding), same client
+// IP rule; it complements Umbraco's per-user lockout (appsettings.json Security) against guessing across many accounts.
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     static bool FormPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method) && c.Request.Path.StartsWithSegments("/api/forms");
+    static bool LoginPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method)
+        && c.Request.Path.Equals("/umbraco/management/api/v1/security/back-office/login", StringComparison.OrdinalIgnoreCase);
+    static RateLimitPartition<string> PerIp(string key, int permits) => RateLimitPartition.GetSlidingWindowLimiter(key,
+        _ => new SlidingWindowRateLimiterOptions { PermitLimit = permits, Window = TimeSpan.FromMinutes(10), SegmentsPerWindow = 10, QueueLimit = 0 });
     o.GlobalLimiter = PartitionedRateLimiter.CreateChained(
-        PartitionedRateLimiter.Create<HttpContext, string>(c => !FormPost(c) ? RateLimitPartition.GetNoLimiter("") :
-            RateLimitPartition.GetSlidingWindowLimiter("ip " + c.Connection.RemoteIpAddress, _ => new SlidingWindowRateLimiterOptions
-                { PermitLimit = 5, Window = TimeSpan.FromMinutes(10), SegmentsPerWindow = 10, QueueLimit = 0 })),
+        PartitionedRateLimiter.Create<HttpContext, string>(c =>
+            FormPost(c) ? PerIp("ip " + c.Connection.RemoteIpAddress, 5) :
+            LoginPost(c) ? PerIp("login " + c.Connection.RemoteIpAddress, 10) : RateLimitPartition.GetNoLimiter("")),
         PartitionedRateLimiter.Create<HttpContext, string>(c => !FormPost(c) ? RateLimitPartition.GetNoLimiter("") :
             RateLimitPartition.GetFixedWindowLimiter("route " + Forms.KindOf(c.Request.Path),
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
@@ -149,7 +159,7 @@ var app = builder.Build();
 // is off), then the one-time content seed. Hosted services — the poller — start only with app.RunAsync(), after the seed.
 await app.BootUmbracoAsync();
 await Mail.MigrateAsync(app.Services);   // §5.4 OutboundMail table, once per database (Umbraco migration plan)
-Seeder.Run(app.Services);
+await Seeder.RunAsync(app.Services);
 
 app.UseForwardedHeaders();   // before Umbraco and the rate limiter: RemoteIpAddress = the forwarded client IP (options above)
 app.UseUmbraco()
@@ -158,7 +168,7 @@ app.UseUmbraco()
         u.UseBackOffice();
         u.UseWebsite();
         u.AppBuilder.UseOutputCache();   // after routing, so CacheOutput() on /api/locations applies
-        u.AppBuilder.UseRateLimiter();   // K8: the global limiter above, form POSTs only
+        u.AppBuilder.UseRateLimiter();   // K8 + R-B5: the global limiter above, form POSTs and the backoffice sign-in only
     })
     .WithEndpoints(u =>
     {
