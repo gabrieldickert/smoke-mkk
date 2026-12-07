@@ -13,13 +13,16 @@ public enum Category { Vape, Tobacco, Accessory, Drink, Snack, Other }
 // Vendon's `GET machine/{id}/products` — only the fields docs/PLAN.md §4.2 reads; everything else is ignored.
 record VendonProducts([property: JsonPropertyName("result")] List<VendonProduct>? Result);
 record VendonProduct(
-    [property: JsonPropertyName("stock_id")] int StockId,
     [property: JsonPropertyName("type")] string? Type,
     [property: JsonPropertyName("name")] string? Name,
     [property: JsonPropertyName("amount")] int Amount,
     [property: JsonPropertyName("amount_max")] int? AmountMax,
     [property: JsonPropertyName("selections")] List<VendonSelection>? Selections);
-record VendonSelection([property: JsonPropertyName("price")] decimal? Price);   // EUR: 10 = 10,00 €, 2.5 = 2,50 €
+// price in EUR: 10 = 10,00 €, 2.5 = 2,50 €. selection = the slot number ("Wahlnummer", R-B2 / Pflichtenheft B7), read as a raw
+// element because Vendon's JSON is untrusted: a number or a numeric string is kept, anything else dropped (Vendon.Slot).
+record VendonSelection(
+    [property: JsonPropertyName("price")] decimal? Price,
+    [property: JsonPropertyName("selection")] JsonElement? Selection);
 
 // docs/PLAN.md §4.2 "Stock traffic light" (B12): what visitors see instead of a stock count. Declaration order = sort order.
 // Unknown (B13, "Stale stock"): set per request by the inventory route when the list is older than VENDON_STALE_MINUTES.
@@ -104,24 +107,35 @@ class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPo
 
 static class Vendon
 {
-    // docs/PLAN.md §4.2 "Mapping of result[]". Vendon lists one product under several stock ids and slots on one machine,
-    // so rows are grouped by the cleaned name (ordinal, ignore case): availability from the summed stock and capacity (B12),
-    // price the lowest, productId the smallest stock_id. A row without a selection price is ignored, as is a bookkeeping
-    // row (HiddenPrefixes, B10); a name with no remaining row is skipped. Sorted by category (enum order), then name.
-    // The counts stay inside this method: only the Availability value leaves the server (B12).
+    // docs/PLAN.md §4.2 "Mapping of result[]" with the §5.2 changes (R-B2). Vendon lists one product under several stock ids
+    // and slots on one machine, so rows are grouped by the folded cleaned name — the group's productKey (NF6), unique within
+    // the list by construction: availability from the summed stock and capacity (B12), price the lowest, selections every
+    // slot number of the group's rows, distinct and ascending (B7). A row without a selection price is ignored, as is a
+    // bookkeeping row (HiddenPrefixes, B10); a name with no remaining row is skipped. Sorted by category, then name.
+    // The counts stay inside this method: only the Availability value leaves the server (B12); no Vendon id leaves it (NF6).
     public static List<InventoryItemDto> Map(List<VendonProduct> products, int lowPercent) =>
         products
             .Where(p => p.Type == "PRODUCT" && p.Name is not null)
-            .Select(p => (Name: CleanName(p.Name!), p.StockId, p.Amount, p.AmountMax,
+            .Select(p => (Name: CleanName(p.Name!), p.Amount, p.AmountMax, Selections: p.Selections ?? [],
                 Prices: (p.Selections ?? []).Select(s => s.Price).OfType<decimal>().ToList()))
             .Where(p => p.Prices.Count > 0 && !HiddenPrefixes.Any(h => p.Name.StartsWith(h, StringComparison.OrdinalIgnoreCase)))
-            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new InventoryItemDto(g.Min(p => p.StockId), g.Key, Categorize(g.Key),
+            .GroupBy(p => Fold(p.Name), StringComparer.Ordinal)
+            .Select(g => new InventoryItemDto(g.Key, g.First().Name, Categorize(g.First().Name),
                 Availability(g.Sum(p => p.Amount), g.Sum(p => p.AmountMax > 0 ? p.AmountMax.Value : 0), lowPercent),
-                Math.Max(0, (int)Math.Round(g.SelectMany(p => p.Prices).Min() * 100))))
+                Math.Max(0, (int)Math.Round(g.SelectMany(p => p.Prices).Min() * 100)),
+                g.SelectMany(p => p.Selections).Select(s => Slot(s.Selection)).OfType<int>().Distinct().Order().ToList()))
             .OrderBy(i => i.Category)
             .ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+    // Vendon's `selections[].selection`: a JSON number or a numeric string → the slot number; anything else (letters, a
+    // fraction, null, an object) → null, i.e. dropped. Never throws, so one odd row cannot fail a machine's whole list.
+    public static int? Slot(JsonElement? e) => e switch
+    {
+        { ValueKind: JsonValueKind.Number } n when n.TryGetInt32(out var i) => i,
+        { ValueKind: JsonValueKind.String } t when int.TryParse(t.GetString()?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var i) => i,
+        _ => null,
+    };
 
     // docs/PLAN.md §4.2 "Stock traffic light" (B12), in this order: nothing left → SoldOut; capacity unknown → Available;
     // at or below `percent` of capacity → Low (integer maths, exactly at the threshold is Low); else Available (overstock too).
@@ -138,8 +152,8 @@ static class Vendon
     // settings.staleMinutes (B13): integer 1–1440; empty or out of range → 30.
     public static int StaleMinutes(int? m) => m is >= 1 and <= 1440 ? m.Value : 30;
 
-    // The Lastenheft's cases (B2/B3) at the default 45 %, checked once at startup — the one runnable check, no test
-    // project (docs/PLAN.md §10). A mismatch throws, so a broken rule never serves a page.
+    // The Lastenheft's cases (B2/B3) at the default 45 % and the R-B2 merge rule, checked once at startup — the one runnable
+    // check, no test project (docs/PLAN.md §10). A mismatch throws, so a broken rule never serves a page.
     public static void CheckAvailability()
     {
         (string Case, Availability Actual, Availability Expected)[] cases =
@@ -148,14 +162,28 @@ static class Vendon
             ("max 10 / stock 0", Availability(0, 10, 45), Cms.Availability.SoldOut),
             ("max 10 / stock 5", Availability(5, 10, 45), Cms.Availability.Available),
             ("max 20 / stock 9", Availability(9, 20, 45), Cms.Availability.Low),
-            ("max 10+10 / stock 3+5", Map([Row(1, 3, 10), Row(2, 5, 10)], 45)[0].Availability, Cms.Availability.Low),
-            ("no max / stock 3", Map([Row(1, 3, null)], 45)[0].Availability, Cms.Availability.Available),
+            ("max 10+10 / stock 3+5", Map([Row(3, 10), Row(5, 10)], 45)[0].Availability, Cms.Availability.Low),
+            ("no max / stock 3", Map([Row(3, null)], 45)[0].Availability, Cms.Availability.Available),
         ];
         var failed = cases.Where(c => c.Actual != c.Expected).Select(c => $"{c.Case}: {c.Actual}, expected {c.Expected}").ToList();
-        if (failed.Count > 0) throw new InvalidOperationException("Stock traffic light check failed: " + string.Join("; ", failed));
 
-        static VendonProduct Row(int stockId, int amount, int? amountMax) =>
-            new(stockId, "PRODUCT", "Check", amount, amountMax, [new VendonSelection(1m)]);
+        // R-B2 merge rule, through the same JSON reader the poller uses: two rows of one product (one with the "SM:" prefix)
+        // become one item with both slot numbers ascending — one sent as a string, one as a number, a non-numeric one
+        // dropped — and productKey = Fold(name).
+        const string twoRows = """
+            {"result":[
+              {"stock_id":7,"type":"PRODUCT","name":"SM: Red Bull","amount":2,"amount_max":10,"selections":[{"price":2.5,"selection":"12"}]},
+              {"stock_id":3,"type":"PRODUCT","name":"Red Bull","amount":1,"amount_max":10,"selections":[{"price":2,"selection":3},{"price":2,"selection":"A1"}]}
+            ]}
+            """;
+        var merged = Map(JsonSerializer.Deserialize<VendonProducts>(twoRows, JsonSerializerOptions.Web)!.Result!, 45);
+        if (merged is not [{ ProductKey: "red bull", Name: "Red Bull", PriceCents: 200, Selections: [3, 12] } item] || item.ProductKey != Fold(item.Name))
+            failed.Add("two rows of one product: " + JsonSerializer.Serialize(merged));
+
+        if (failed.Count > 0) throw new InvalidOperationException("Vendon mapping check failed: " + string.Join("; ", failed));
+
+        static VendonProduct Row(int amount, int? amountMax) =>
+            new("PRODUCT", "Check", amount, amountMax, [new VendonSelection(1m, null)]);
     }
 
     // Vendon name → display name: leading "SM:" and surrounding whitespace removed, inner whitespace runs collapsed.
