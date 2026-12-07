@@ -1,5 +1,5 @@
-// Types mirror docs/PLAN.md §5 with the §5.2 (R2) changes verbatim. Do not add fields here; the
-// contract is the PM's.
+// Types mirror docs/PLAN.md §5 with the §5.2 (R2) and §5.3 (R3) changes verbatim. Do not add fields
+// here; the contract is the PM's.
 
 export type Category = "Vape" | "Tobacco" | "Accessory" | "Drink" | "Snack" | "Other";   // Other since B7: no keyword matched
 
@@ -30,16 +30,19 @@ export interface Machine {    // one vending machine; the id the inventory route
 
 export type Availability = "Available" | "Low" | "SoldOut" | "Unknown";   // B12 traffic light, §4.2; never a count. Unknown: B13, list older than VENDON_STALE_MINUTES
 
-export interface InventoryItem {   // one Vendon stock item on this machine (B7); no images
+export interface CategoryInfo { key: Category; name: string }   // name = the category node's name (editor's display name, B9)
+
+export interface InventoryItem {   // one Vendon stock item on this machine (B7)
   productKey: string;    // NF6: the folded cleaned name (§4.2 Fold) — stable, unique within the list, no Vendon id leaves the server
-  name: string;          // Vendon name without the "SM:" prefix
-  category: Category;    // keyword rule, §4.2
-  availability: Availability;   // B12: replaces quantity; stock counts never reach the browser
-  priceCents: number;    // >= 0, lowest slot price
-  selections: number[];  // B7: slot numbers ("Wahlnummern") of every priced row in the group, distinct, ascending; [] when Vendon gives none
+  name: string;                       // product.displayName when set, else the cleaned Vendon name
+  category: Category;                 // product.category (editor's choice; seeded by the keyword rule, B9)
+  availability: Availability | null;  // null when the category's L5 showAvailability is off
+  priceCents: number | null;          // null when Vendon has no price (B6) or L5 showPrice is off
+  selections: number[];               // [] when L5 showSelection is off
+  imageUrl: string | null;            // B8: product.image as a 400x400 WebP crop (server-built, site-relative /media/...); null when none or L5 showImage is off
 }
 
-export interface SearchProduct { name: string; priceCents: number; availability: Availability }
+export interface SearchProduct { name: string; priceCents: number | null; availability: Availability | null; imageUrl: string | null }
 export interface SearchHit {  // B10: now with traffic light and price, sold-out included
   machineId: number;
   products: SearchProduct[];  // matches, sorted Available, Low, Unknown, SoldOut, then name; at most 5; Unknown when that machine's list is stale (same rule as the inventory route)
@@ -48,7 +51,8 @@ export interface SearchHit {  // B10: now with traffic light and price, sold-out
 export interface Inventory {
   machineId: number;
   updatedAt: string | null;   // when the poller fetched this list from Vendon (B8); null when no items
-  items: InventoryItem[];     // sorted by category (Vape, Tobacco, Accessory, Drink, Snack, Other), then name
+  items: InventoryItem[];     // sorted by category order (category nodes' sort order in the backoffice), then name
+  categories: CategoryInfo[]; // chips (B9): the categories present in items whose L5 showFilter is on, in category order
 }
 
 // docs/PLAN.md §4.3 "Rebuild": relative /api/... in the browser (Nitro forwards it to Umbraco,

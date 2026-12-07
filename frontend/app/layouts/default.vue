@@ -12,6 +12,8 @@ const route = useRoute()
 const reduceMotion = useReducedMotion()
 
 const { data: settings } = await useContent('settings')
+// §5.3 A3: the published banner, if any (text "" = none). A failed read just shows no strip.
+const { data: banner } = await useContent('banner')
 const instagram = computed(() => settings.value?.instagramUrl || null)
 const email = computed(() => settings.value?.contactEmail || null)
 const GA_ID = computed(() => gaId(settings.value?.gaMeasurementId))
@@ -135,6 +137,57 @@ function toContact() {
         </nav>
       </div>
     </header>
+
+    <!-- A3 banner (§5.3, R-F3): one strip under the header on every page while a banner is
+         published; not rendered at all otherwise, so no gap. Scrolls with the page (the header stays
+         the only sticky bar). Off White on Blue (--muted #262e63) 10.8:1, bold; a 2 px logo-gradient
+         rule underneath marks it as the brand's own note. The whole text is the link when one is set
+         (≥ 44 px target, Pink underline as the cue, Off White on hover). The image is decorative
+         (alt="": the text carries the message), 32 px tall, its box reserved from the media's pixel
+         size. No animation at all, so nothing to switch off under reduced motion. -->
+    <section v-if="banner?.text" :aria-label="S['banner.label']" class="bg-muted text-foreground">
+      <div
+        class="mx-auto flex min-h-11 max-w-[90rem] items-center justify-center gap-3 px-4 py-1.5 text-center text-sm font-bold sm:text-base"
+      >
+        <img
+          v-if="banner.image"
+          :src="banner.image.url"
+          alt=""
+          :width="banner.image.width"
+          :height="banner.image.height"
+          decoding="async"
+          class="h-8 w-auto max-w-16 shrink-0 rounded-md object-contain"
+        />
+        <a
+          v-if="banner.link"
+          :href="banner.link.href"
+          :target="banner.link.newTab ? '_blank' : undefined"
+          :rel="banner.link.newTab ? 'noopener' : undefined"
+          class="inline-flex min-h-11 min-w-0 items-center gap-1.5 rounded-md break-words text-balance underline decoration-primary decoration-2 underline-offset-4 transition-colors duration-200 hover:decoration-foreground"
+        >
+          {{ banner.text }}
+          <svg
+            class="size-4 shrink-0"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 12h14M13 6l6 6-6 6" />
+          </svg>
+        </a>
+        <p v-else class="min-w-0 py-2 break-words text-balance">{{ banner.text }}</p>
+      </div>
+      <div
+        aria-hidden="true"
+        class="h-0.5 bg-[linear-gradient(90deg,var(--logo-blue),var(--logo-purple),var(--logo-pink),var(--logo-yellow))]"
+      />
+    </section>
 
     <main id="main" tabindex="-1" class="flex-1 focus:outline-none">
       <slot />

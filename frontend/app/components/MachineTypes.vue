@@ -141,8 +141,10 @@ const stroke = (s: Slide) => (s.key.startsWith('bunt') ? `url(#${gradientId})` :
       <!-- All six pictures in one cell (same box: frame and teaser are both ≈ 1 : 1.4), the
            current one visible. Frame = CSS (slide colour, the logo gradient for Bunt); the screen
            icon is an inline SVG on a dark glass over the machine's window, as drawn in the draft
-           (the originals show the empty shelves there). -->
-      <div class="grid w-[var(--frame-w)] shrink-0 overflow-x-clip [--frame-w:min(34.25rem,calc(100vw-8.5rem))]">
+           (the originals show the empty shelves there). The picture takes what the arrows and gaps
+           leave (flex-1, at most 548 px), so the row never outgrows the viewport (R-F3: at 375 px
+           the next arrow reached 377 px with the old fixed 100vw − 8.5rem width). -->
+      <div class="grid max-w-[34.25rem] min-w-0 flex-1 overflow-x-clip">
         <div
           v-for="(s, i) in SLIDES"
           :key="s.key"

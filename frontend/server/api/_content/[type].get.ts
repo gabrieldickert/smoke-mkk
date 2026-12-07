@@ -1,5 +1,5 @@
-// Page texts for the Vue app (docs/PLAN.md §4.3 "Rebuild", §5.1): /api/_content/{home|settings|
-// impressum|datenschutz}. Under /api/_content/ so it never collides with a §5 route; the proxy
+// Page texts for the Vue app (docs/PLAN.md §4.3 "Rebuild", §5.1, §5.3): /api/_content/{home|settings|
+// impressum|datenschutz|banner}. Under /api/_content/ so it never collides with a §5 route; the proxy
 // (server/middleware/proxy.ts) leaves this prefix alone. The Delivery API key never leaves the
 // server: the browser only ever sees the mapped texts.
 import type { H3Event } from 'h3'
@@ -9,6 +9,7 @@ const readers = {
   settings: () => getSettings(),
   impressum: () => getLegal('impressum'),
   datenschutz: () => getLegal('datenschutz'),
+  banner: () => getBanner(),
 } as const
 
 export default defineEventHandler(async (event: H3Event) => {

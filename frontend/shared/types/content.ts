@@ -40,3 +40,11 @@ export interface LegalContent {
   heading: string
   body: string // rich text markup from the backoffice (trusted editors), rendered with v-html
 }
+
+// §5.3 A3 banner (R-F3): the first published `banner` node by sort order. `text` is mandatory in
+// the backoffice, so text "" means no banner is published now (the strip is not rendered).
+export interface BannerContent {
+  text: string
+  link: { href: string; newTab: boolean } | null // Multi URL Picker, max 1
+  image: { url: string; width: number; height: number } | null // Media Picker, single image
+}

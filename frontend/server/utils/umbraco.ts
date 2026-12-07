@@ -4,7 +4,7 @@
 // aliases the site renders are read; everything else in the response is dropped here, so the
 // browser gets no more than it shows (stockLowPercent and staleMinutes stay on the server).
 
-import type { HomeContent, LegalContent, SettingsContent } from '#shared/types/content'
+import type { BannerContent, HomeContent, LegalContent, SettingsContent } from '#shared/types/content'
 
 type Props = Record<string, unknown>
 interface Item {
@@ -70,6 +70,40 @@ function mapLegal(item: Item): LegalContent {
   return { heading: str(p.heading), body: str((p.body as { markup?: unknown } | null)?.markup) }
 }
 
+// §5.3 banner. Link (Multi URL Picker, max 1): external links carry `url`, content links `route.path`,
+// media links `url`; `queryString` (with its `?`/`#`) is appended. Only http(s), mailto, tel and
+// site-relative targets pass, so a stray `javascript:` never reaches an href. Image (Media Picker):
+// the first item's site-relative `/media/...` URL (proxied to Umbraco) with its pixel size, which
+// reserves the box before the file loads.
+// ponytail: the original file, not a crop — Umbraco refuses unsigned resize commands (HMAC, §5.2), and
+// the Delivery API has no signed crop URL; a large upload costs its full size for a 32 px strip. Upgrade
+// path: the backend adds a signed `GetCropUrl(height: 64, furtherOptions: "&format=webp")` (contract).
+interface Link {
+  url?: string | null
+  queryString?: string | null
+  target?: string | null
+  route?: { path?: string } | null
+}
+interface Media {
+  url?: string
+  width?: number
+  height?: number
+}
+const SAFE_HREF = /^(?:https?:\/\/|mailto:|tel:|\/(?!\/))/i
+
+function mapBanner(item: Item | undefined): BannerContent {
+  const p = item?.properties ?? {}
+  const l = (Array.isArray(p.link) ? p.link[0] : null) as Link | null
+  const href = l ? `${l.url || l.route?.path || ''}${l.queryString ?? ''}` : ''
+  const m = (Array.isArray(p.image) ? p.image[0] : null) as Media | null
+  return {
+    text: str(p.text).trim(),
+    link: SAFE_HREF.test(href) ? { href, newTab: l?.target === '_blank' } : null,
+    image:
+      m?.url?.startsWith('/') && m.width && m.height ? { url: m.url, width: m.width, height: m.height } : null,
+  }
+}
+
 // §5.1: cached for 60 s at most, so a published edit shows within a minute. swr off: after 60 s
 // the next request waits for fresh content instead of being served the stale copy once more.
 // A failed read throws (502 from the route) and is not cached.
@@ -90,4 +124,13 @@ export const getSettings = defineCachedFunction(
 export const getLegal = defineCachedFunction(
   async (slug: 'impressum' | 'datenschutz') => mapLegal(await delivery<Item>(`/item/${slug}`)),
   { ...cache, name: 'content-legal', getKey: (slug: string) => slug },
+)
+
+// §5.3: Umbraco returns only what is published now, so the A3 schedule needs no code here.
+export const getBanner = defineCachedFunction(
+  async () =>
+    mapBanner(
+      (await delivery<{ items?: Item[] }>('/?filter=contentType:banner&sort=sortOrder:asc&take=1')).items?.[0],
+    ),
+  { ...cache, name: 'content-banner', getKey: () => 'banner' },
 )

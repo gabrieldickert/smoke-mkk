@@ -7,6 +7,7 @@ import {
   placeName,
   type Availability,
   type Category,
+  type CategoryInfo,
   type Inventory,
   type InventoryItem,
   type Location,
@@ -31,8 +32,8 @@ const props = defineProps<{
 // locate: the geo.retry button (F27); pages/index.vue runs the CTA's locate(true), without its scroll.
 const emit = defineEmits<{ select: [id: number | null]; locate: [] }>()
 
-// §6 labels; key order = §5 display order (age-restricted goods first, `Other` last: products no
-// keyword matched, B7).
+// §6 category.* — since R3 only the fallback when the response carries no name for a category (§6
+// "New for R3"); names and order come from the inventory (§5.3).
 const CATEGORY_LABEL: Record<Category, string> = {
   Vape: S['category.Vape'],
   Tobacco: S['category.Tobacco'],
@@ -42,8 +43,9 @@ const CATEGORY_LABEL: Record<Category, string> = {
   Other: S['category.Other'],
 }
 
-// 1 for a sold-out item, else 0: sort key (sold out last) and the summary's filter.
-const soldOut = (i: { availability: Availability }) => Number(i.availability === 'SoldOut')
+// 1 for a sold-out item, else 0: sort key (sold out last) and the summary's filter. §5.3: null
+// (the category hides availability) counts as not sold out.
+const soldOut = (i: { availability: Availability | null }) => Number(i.availability === 'SoldOut')
 
 // Case- and accent-insensitive key for both searches (place list, F10; detail filter, F32):
 // "schluchtern" finds Schlüchtern.
@@ -61,7 +63,7 @@ let controller: AbortController | null = null
 const hits = ref<SearchHit[]>([])
 const hitMachines = computed(() => new Map(hits.value.map((h) => [h.machineId, h.products])))
 // A hit that can be bought now (§5.2: "the frontend ranks machines with an available match first").
-const inStock = (a: Availability) => a === 'Available' || a === 'Low'
+const inStock = (a: Availability | null) => a === 'Available' || a === 'Low'
 const hasInStockHit = (machineId: number) =>
   !!hitMachines.value.get(machineId)?.some((p) => inStock(p.availability))
 
@@ -146,15 +148,22 @@ const access = computed(() => {
 const selection = (i: InventoryItem) =>
   i.selections?.length ? fill(S['item.selection'], { list: i.selections.join(', ') }) : null
 
-// Category chips (B9, R-F2): `Alle` + one toggle per category present on this machine. Multi-select;
-// none selected = `Alle` pressed = every category. Combined with the text filter (AND). Per machine,
-// cleared with `filter` below.
+// Category chips (B9, R-F2): `Alle` + one toggle per category. Multi-select; none selected = `Alle`
+// pressed = every category. Combined with the text filter (AND). Per machine, cleared with `filter`
+// below. R3 (§5.3): the chips are `inventory.categories` — the editors' names, their order, only the
+// categories whose showFilter is on.
 const chips = ref<Category[]>([])
-const categories = computed(() =>
-  (Object.keys(CATEGORY_LABEL) as Category[]).filter((c) =>
-    inventory.value?.items.some((i) => i.category === c),
-  ),
-)
+const categories = computed<CategoryInfo[]>(() => {
+  const inv = inventory.value
+  if (!inv) return []
+  if (inv.categories) return inv.categories
+  // ponytail: an R2 backend sends no `categories` yet — derive them from the items with the §6
+  // names; delete once no R2 backend runs.
+  return [...new Set(inv.items.map((i) => i.category))].map((key) => ({ key, name: CATEGORY_LABEL[key] }))
+})
+// Display name of a category: the editor's (§5.3 CategoryInfo.name), else §6 category.*.
+const categoryName = (c: Category) =>
+  inventory.value?.categories?.find((x) => x.key === c)?.name || CATEGORY_LABEL[c] || c
 const toggleChip = (c: Category) => {
   chips.value = chips.value.includes(c) ? chips.value.filter((x) => x !== c) : [...chips.value, c]
 }
@@ -195,19 +204,21 @@ onUnmounted(() => {
   searchController?.abort()
 })
 
+// Groups in the order the API sorts the items (§5.3: the category nodes' order in the backoffice).
 // Within a category, sold-out items last (§4.3). Array#sort is stable, so the API's name order stays.
 // The F32 filter and the chips narrow the items (AND); groups left empty vanish. `summary` below
 // counts unfiltered.
 const groups = computed(() => {
   const q = fold(filter.value)
-  const items = (inventory.value?.items ?? []).filter(
+  const all = inventory.value?.items ?? []
+  const items = all.filter(
     (i) =>
       (!q || fold(i.name).includes(q)) && (!chips.value.length || chips.value.includes(i.category)),
   )
-  return (Object.keys(CATEGORY_LABEL) as Category[])
+  return [...new Set(all.map((i) => i.category))]
     .map((category) => ({
       category,
-      label: CATEGORY_LABEL[category],
+      label: categoryName(category),
       items: items
         .filter((i) => i.category === category)
         .sort((a, b) => soldOut(a) - soldOut(b)),
@@ -225,11 +236,11 @@ const summary = computed(() => {
 
 // §6 panel.stale (B13/F48): the server sends every item as Unknown once the list is older than
 // VENDON_STALE_MINUTES. Names, prices and the filter stay; the rows lose their traffic light.
-const stale = computed(
-  () =>
-    !!inventory.value?.items.length &&
-    inventory.value.items.every((i) => i.availability === 'Unknown'),
-)
+// Items whose category hides availability (null, §5.3) carry no light either way and are skipped.
+const stale = computed(() => {
+  const lit = (inventory.value?.items ?? []).filter((i) => i.availability !== null)
+  return !!lit.length && lit.every((i) => i.availability === 'Unknown')
+})
 
 // §6 panel.updatedAt, no seconds.
 const updatedAt = computed(() =>
@@ -311,7 +322,8 @@ const productHits = (l: Location): SearchProduct[] => {
     .filter((p) => typeof p === 'object') // an R1 backend still sends bare names: ignored, no crash
     .sort(
       (a, b) =>
-        (AVAILABILITY_ORDER[a.availability] ?? 9) - (AVAILABILITY_ORDER[b.availability] ?? 9) ||
+        (AVAILABILITY_ORDER[a.availability ?? 'Unknown'] ?? 9) -
+          (AVAILABILITY_ORDER[b.availability ?? 'Unknown'] ?? 9) ||
         a.name.localeCompare(b.name, 'de'),
     )
   const seen = new Set<string>()
@@ -453,9 +465,11 @@ const STOCK: Record<Exclude<Availability, 'Unknown'>, { label: string; text: str
   Low: { label: S['stock.low'], text: 'text-warning', dot: 'bg-warning' },
   SoldOut: { label: S['stock.soldOut'], text: 'text-destructive-foreground', dot: 'bg-destructive' },
 }
-// Badge for an availability, null for Unknown (no light, B13) or anything unexpected.
-const stockOf = (a: Availability) => (a === 'Unknown' ? null : (STOCK[a] ?? null))
+// Badge for an availability, null for Unknown (no light, B13), null (the category hides it, §5.3:
+// no dot, no word) or anything unexpected.
+const stockOf = (a: Availability | null) => (a == null || a === 'Unknown' ? null : (STOCK[a] ?? null))
 
+// de-DE currency; the callers render nothing for null (§5.3: no price from Vendon, or hidden).
 const price = (cents: number) =>
   (cents / 100).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
 
@@ -725,14 +739,14 @@ const detailBox =
                     </button>
                     <button
                       v-for="c in categories"
-                      :key="c"
+                      :key="c.key"
                       type="button"
-                      :aria-pressed="chips.includes(c)"
-                      :class="chip(chips.includes(c))"
-                      @click="toggleChip(c)"
+                      :aria-pressed="chips.includes(c.key)"
+                      :class="chip(chips.includes(c.key))"
+                      @click="toggleChip(c.key)"
                     >
-                      <svg v-if="chips.includes(c)" v-bind="CHECK" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7" /></svg>
-                      {{ CATEGORY_LABEL[c] }}
+                      <svg v-if="chips.includes(c.key)" v-bind="CHECK" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7" /></svg>
+                      {{ c.name || categoryName(c.key) }}
                     </button>
                   </template>
                 </div>
@@ -805,18 +819,22 @@ const detailBox =
                           item.availability === 'SoldOut' && 'text-muted-foreground',
                         ]"
                       >
-                        <!-- Text row (B7/F29, no product images): the name column shrinks (min-w-0) and
-                             wraps, the price is shrink-0 + nowrap, so a long name never pushes it off
-                             its line (ui-ux-pro-max "Compact label layout"). The stock badge (dot +
-                             §6 stock.* word, no count since F39) is one unbreakable unit ("Compact
-                             Label Overflow"). Sold out = the whole row muted and sorted last, no
-                             strike-through; muted-foreground on the page background 7.1:1.
+                        <!-- R3 row: the product thumbnail (B8; 48 px fixed box, lazy, the category
+                             pictogram when there is no image — ProductThumb.vue), then the name column
+                             and the price. The name column shrinks (min-w-0) and wraps, the price is
+                             shrink-0 + nowrap, so a long name never pushes it off its line (ui-ux-pro-max
+                             "Compact label layout"). The stock badge (dot + §6 stock.* word, no count
+                             since F39) is one unbreakable unit ("Compact Label Overflow"); absent for
+                             Unknown (B13) and for null (§5.3: the category hides it). No price for
+                             null. Sold out = the whole row muted and sorted last, no strike-through;
+                             muted-foreground on the page background 7.1:1.
                              §6 item.selection (B7, R-F2): the slot numbers as a small outlined pill
                              after the name, inside the name column, so it wraps with the name and
                              never pushes the price; inline-block, so it moves to the next line whole
                              and only breaks inside when it is wider than the column. The label is
                              in `title` (pointer) and as visually hidden text (screen readers; an
                              aria-label on a plain span is not reliably read). -->
+                        <ProductThumb :src="item.imageUrl ?? null" :alt="item.name" :category="item.category" />
                         <span class="min-w-0 flex-1">
                           <span class="block font-medium leading-snug break-words"
                             >{{ item.name
@@ -829,22 +847,24 @@ const detailBox =
                             ></span
                           >
                           <span
-                            v-if="item.availability !== 'Unknown'"
+                            v-if="stockOf(item.availability)"
                             :class="[
                               'mt-0.5 flex w-fit items-center gap-1.5 text-sm leading-snug whitespace-nowrap',
-                              STOCK[item.availability].text,
+                              stockOf(item.availability)!.text,
                             ]"
                           >
                             <span
-                              :class="['size-2 shrink-0 rounded-full', STOCK[item.availability].dot]"
+                              :class="['size-2 shrink-0 rounded-full', stockOf(item.availability)!.dot]"
                               aria-hidden="true"
                             />
-                            {{ STOCK[item.availability].label }}
+                            {{ stockOf(item.availability)!.label }}
                           </span>
                         </span>
-                        <span class="shrink-0 font-bold leading-snug whitespace-nowrap tabular-nums">{{
-                          price(item.priceCents)
-                        }}</span>
+                        <span
+                          v-if="item.priceCents != null"
+                          class="shrink-0 font-bold leading-snug whitespace-nowrap tabular-nums"
+                          >{{ price(item.priceCents) }}</span
+                        >
                       </motion.li>
                     </ul>
                   </section>
@@ -941,12 +961,16 @@ const detailBox =
                          when name and unit do not fit one line the unit wraps below the name
                          (flex-wrap), so nothing is truncated or squeezed. Spans only: a button holds
                          phrasing content. Sold out: name muted (7.1:1). -->
-                    <span v-if="productHits(l).length" class="mt-1 block space-y-0.5">
+                    <span v-if="productHits(l).length" class="mt-1.5 block space-y-1">
                       <span
                         v-for="p in productHits(l)"
                         :key="p.name"
-                        class="flex flex-wrap items-baseline gap-x-2 text-sm leading-snug"
+                        class="flex items-center gap-2 text-sm leading-snug"
                       >
+                        <!-- R3: the smaller thumbnail (32 px, the same fixed box). §5.3 SearchProduct
+                             has no category, so the placeholder is the neutral parcel pictogram. -->
+                        <ProductThumb small :src="p.imageUrl ?? null" :alt="p.name" category="Other" />
+                        <span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
                         <span
                           :class="[
                             'min-w-0 break-words',
@@ -965,7 +989,8 @@ const detailBox =
                             />
                             {{ stockOf(p.availability)!.label }}
                           </span>
-                          <span class="font-bold">{{ price(p.priceCents) }}</span>
+                          <span v-if="p.priceCents != null" class="font-bold">{{ price(p.priceCents) }}</span>
+                        </span>
                         </span>
                       </span>
                     </span>

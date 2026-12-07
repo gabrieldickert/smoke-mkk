@@ -54,6 +54,7 @@ export const strings = {
   'access.openingHoursNoText': 'Zu den Öffnungszeiten des Geschäfts', // §6 access.openingHours without text
   'item.selection': 'Nr. {list}', // list joined with ", "
   'item.selection.label': 'Wahlnummer am Automaten',
+  'banner.label': 'Aktion', // R3: aria-label of the A3 banner region
   'search.label': 'PLZ, Ort oder Produkt',
   'search.placeholder': 'z. B. 63607, Wächtersbach oder Elfbar',
   'search.noResults': 'Da steht noch keiner. Schau auf der Karte, welcher Automat am nächsten ist.',
