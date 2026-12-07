@@ -67,6 +67,7 @@ builder.CreateUmbracoBuilder()
     .AddDeliveryApi()
     .AddComposers()
     .AddNotificationAsyncHandler<UnattendedInstallNotification, GermanAdmin>()
+    .AddNotificationAsyncHandler<uSync.BackOffice.uSyncImportStartingNotification, HomeSnapshot>()   // §5.6: saves home's flat values before uSync drops them
     .AddUrlProvider<PreviewUrls>()   // §5.5: preview URLs on the Nuxt site; normal URLs stay with Umbraco's default provider
     .Build();
 PreviewUrls.Check();   // throws before the host starts if token sign/verify disagrees with §5.5
@@ -163,7 +164,7 @@ var app = builder.Build();
 // Unattended install, then uSync's startup import (doc types and data types; it runs inside the boot, BackgroundStartup
 // is off), then the one-time content seed. Hosted services — the poller — start only with app.RunAsync(), after the seed.
 await app.BootUmbracoAsync();
-await Mail.MigrateAsync(app.Services);   // §5.4 OutboundMail table, once per database (Umbraco migration plan)
+await Mail.MigrateAsync(app.Services);   // §5.4 OutboundMail table, §5.6 home sections — once per database (Umbraco migration plan)
 await Seeder.RunAsync(app.Services);
 
 app.UseForwardedHeaders();   // before Umbraco and the rate limiter: RemoteIpAddress = the forwarded client IP (options above)

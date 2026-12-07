@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Models;
@@ -9,6 +10,8 @@ using Umbraco.Cms.Core.Strings;
 using Umbraco.Cms.Core.Notifications;
 using Umbraco.Cms.Core.Serialization;
 using Umbraco.Cms.Core.Services;
+using Umbraco.Cms.Infrastructure.Migrations;
+using uSync.BackOffice;
 
 namespace SmokeMkk.Cms;
 
@@ -175,7 +178,7 @@ public static class Seeder
 
     static void Site(IContentService content, IContentTypeService types, IJsonSerializer json, ILogger log)
     {
-        string[] aliases = ["settings", "home", "legalPage", "locationList", "location", "machine", "machineSlide"];
+        string[] aliases = ["settings", "home", "legalPage", "locationList", "location", "machine", "machineSlide", .. HomeSections.ElementTypes];
         var missing = aliases.Where(a => types.Get(a) is null).ToList();
         if (missing.Count > 0)
         {
@@ -199,8 +202,7 @@ public static class Seeder
         // Root order is sort order: home first, so it owns the site's "/" (Delivery API content/item/).
         if (content.Count("home") == 0)
         {
-            var slideType = types.Get("machineSlide")!.Key;
-            var home = Create("Startseite", "home", null, n => Home(n, json, slideType));
+            var home = Create("Startseite", "home", null, n => Home(n, types, json));
             Create("Impressum", "legalPage", home, n => { n.SetValue("heading", "Impressum"); n.SetValue("body", Imprint); });
             Create("Datenschutz", "legalPage", home, n => { n.SetValue("heading", "Datenschutzerklärung"); n.SetValue("body", Privacy()); });
         }
@@ -246,27 +248,39 @@ public static class Seeder
         log.LogInformation("Seeder created {Created} nodes: {Locations} locations, {Machines} machines.", created, Sites.Length, machines);
     }
 
-    // §6 seed values of the keys §5.1 maps onto `home` (owner's wording from the website draft).
-    static void Home(IContent n, IJsonSerializer json, Guid slideType)
+    // §6 seed values of the keys §5.1 maps onto `home` (owner's wording from the website draft). §5.6 (R-B7): everything but
+    // the meta fields lives in the `sections` Block List, five blocks in page order, all switched on.
+    static void Home(IContent n, IContentTypeService types, IJsonSerializer json)
     {
         n.SetValue("metaTitle", "Smoke MKK - Vapes, Drinks, Snacks & More!");
         n.SetValue("metaDescription", "Vapes, Drinks und Snacks aus dem Automaten, rund um die Uhr. Alle Standorte zwischen Rodgau und Fulda, mit Bestand auf der Karte.");
-        n.SetValue("heroKicker", "Dein 24/7 Automat im Main-Kinzig-Kreis & Umgebung");
-        n.SetValue("heroLogoAlt", "Smoke MKK – 24/7 Premium Stuff");
-        n.SetValue("sliderLead", "Get your");
-        n.SetValue("sliderTail", "here!");
-        n.SetValue("sliderWords", "Snack\nVape\nDrink");   // repeatable textstrings are stored newline-separated
-        n.SetValue("heroLead", "Ob mitten in der Nacht oder einfach zwischendurch. Entdecke Snacks, Drinks & Mehr. Rund um die Uhr.");
-        n.SetValue("heroCta", "Automat finden");
-        n.SetValue("uspTitle", "24/7 Premium Stuff");
-        n.SetValue("uspLead", "Entdecke die Vielfalt in unseren Automaten");
-        n.SetValue("uspItems", "24/7 geöffnet\nGroße Auswahl\nRegional");
-        n.SetValue("insideTitle", "What’s inside?");
-        n.SetValue("insideLead", "Neugierig, was drin steckt?");
-        n.SetValue("locationsTitle", "Find your spot");
-        n.SetValue("locationsKicker", "Entdecke unsere Automaten-Standorte");
-        n.SetValue("locationsLead", "Such dir einen Automaten in deiner Nähe aus und schau, ob deine Lieblingssachen verfügbar sind!");
+        n.SetValue("sections", HomeSections.Build(types, json, HomeSeed(json, types.Get("machineSlide")!.Key), HomeSections.NewKeys()));
+    }
 
+    // The flat values per §5.1 alias, in the stored format (repeatable textstrings newline-separated, the slides as Block
+    // List JSON). Also the migration's fallback when no saved values exist (HomeSectionsStep).
+    internal static Dictionary<string, string?> HomeSeed(IJsonSerializer json, Guid slideType) => new()
+    {
+        ["heroKicker"] = "Dein 24/7 Automat im Main-Kinzig-Kreis & Umgebung",
+        ["heroLogoAlt"] = "Smoke MKK – 24/7 Premium Stuff",
+        ["sliderLead"] = "Get your",
+        ["sliderTail"] = "here!",
+        ["sliderWords"] = "Snack\nVape\nDrink",
+        ["heroLead"] = "Ob mitten in der Nacht oder einfach zwischendurch. Entdecke Snacks, Drinks & Mehr. Rund um die Uhr.",
+        ["heroCta"] = "Automat finden",
+        ["uspTitle"] = "24/7 Premium Stuff",
+        ["uspLead"] = "Entdecke die Vielfalt in unseren Automaten",
+        ["uspItems"] = "24/7 geöffnet\nGroße Auswahl\nRegional",
+        ["insideTitle"] = "What’s inside?",
+        ["insideLead"] = "Neugierig, was drin steckt?",
+        ["machineSlides"] = MachineSlides(json, slideType),
+        ["locationsTitle"] = "Find your spot",
+        ["locationsKicker"] = "Entdecke unsere Automaten-Standorte",
+        ["locationsLead"] = "Such dir einen Automaten in deiner Nähe aus und schau, ob deine Lieblingssachen verfügbar sind!",
+    };
+
+    static string MachineSlides(IJsonSerializer json, Guid slideType)
+    {
         // §6 machines.*: one block per colour, carousel order. The two-line lead is one Textstring (lines joined by a space).
         (string Color, string Title, string Lead)[] slides =
         [
@@ -290,7 +304,7 @@ public static class Seeder
             }).ToList(),
             Expose = keys.Select(k => new BlockItemVariation(k, null, null)).ToList(),
         };
-        n.SetValue("machineSlides", json.Serialize(value));
+        return json.Serialize(value);
     }
 
     // §6 legal.imprint.*, in this order; nothing the Lastenheft does not give.
@@ -384,5 +398,145 @@ public class GermanAdmin(IUserService users) : INotificationAsyncHandler<Unatten
         if (await users.GetAsync(Constants.Security.SuperUserKey) is not { } admin) return;
         admin.Language = "de-DE";
         users.Save(admin);
+    }
+}
+
+// docs/PLAN.md §5.6 (R-B7): the home page's sections as one Block List, `home.sections`. Each §5.1 flat home property moves,
+// alias and editor unchanged, into the element type of its section; `active` (Anzeigen) is set explicitly, because the
+// toggle's "default on" exists only in the backoffice editor — an absent value reads as false in the Delivery API.
+//
+// Upgrading an existing database without losing content. Startup order: BootUmbracoAsync runs uSync's import, which removes
+// the flat property types from `home` and with them their values; only then does Mail.MigrateAsync run the migration plan.
+// 1. HomeSnapshot, on uSync's own "import starting" notification — before any doc type changes — copies the flat values of
+//    `home` (draft and published) into Umbraco's key-value table while `home` still has them. Durable, so a crash between
+//    the import and step 2 loses nothing; written again on every import until the flat properties are gone.
+// 2. HomeSectionsStep, a step in the migration plan, builds `sections` from that copy and deletes it.
+// uSync carries the doc types only (the flat properties are already absent from home.config); no content passes through it.
+public static class HomeSections
+{
+    public const string SnapshotKey = "SmokeMkk.HomeSections.FlatValues";
+
+    // Block order on a fresh or migrated database = today's page order: Hero, Slider, Vorteile, Automaten-Typen, Standorte.
+    static readonly (string Type, bool Toggle, string[] Aliases)[] Layout =
+    [
+        ("homeHeroSection", true, ["heroKicker", "heroLogoAlt"]),
+        ("homeSliderSection", true, ["sliderLead", "sliderWords", "sliderTail", "heroLead", "heroCta"]),
+        ("homeUspSection", true, ["uspTitle", "uspLead", "uspItems"]),
+        ("homeMachinesSection", true, ["insideTitle", "insideLead", "machineSlides"]),
+        ("homeLocationsSection", false, ["locationsTitle", "locationsKicker", "locationsLead"]),   // the store finder cannot be switched off
+    ];
+
+    public static readonly string[] ElementTypes = Layout.Select(s => s.Type).ToArray();
+    public static readonly string[] FlatAliases = Layout.SelectMany(s => s.Aliases).ToArray();
+
+    public record Snapshot(Dictionary<string, string?> Draft, Dictionary<string, string?> Published);
+
+    public static Guid[] NewKeys() => Layout.Select(_ => Guid.NewGuid()).ToArray();
+
+    // uSync has given `home` its `sections` property and created the five element types.
+    public static bool Ready(IContentTypeService types) =>
+        types.Get("home")?.PropertyTypeExists("sections") == true && ElementTypes.All(t => types.Get(t) is not null);
+
+    // The Block List value in its stored format, from flat values keyed by §5.1 alias (empty ones are left out). The nested
+    // slides go in as a JSON object, as the backoffice stores a block list inside a block.
+    public static string Build(IContentTypeService types, IJsonSerializer json, IReadOnlyDictionary<string, string?> values, Guid[] keys)
+    {
+        var value = new BlockListValue(keys.Select(k => new BlockListLayoutItem(k)))
+        {
+            ContentData = Layout.Select((s, i) => new BlockItemData(keys[i], types.Get(s.Type)!.Key, s.Type)
+            {
+                Values = (s.Toggle ? [new BlockPropertyValue { Alias = "active", Value = true }] : new List<BlockPropertyValue>())
+                    .Concat(s.Aliases.Where(a => !string.IsNullOrEmpty(values.GetValueOrDefault(a))).Select(a => new BlockPropertyValue
+                    {
+                        Alias = a,
+                        Value = a == "machineSlides" ? JsonNode.Parse(values[a]!) : values[a],
+                    }))
+                    .ToList(),
+            }).ToList(),
+            Expose = keys.Select(k => new BlockItemVariation(k, null, null)).ToList(),
+        };
+        return json.Serialize(value);
+    }
+}
+
+// Step 1 above. Registered in Program.cs; does nothing once `home` has no flat properties, or before `home` exists.
+public class HomeSnapshot(IContentService content, IContentTypeService types, IKeyValueService keyValues, ILogger<HomeSnapshot> log)
+    : INotificationAsyncHandler<uSyncImportStartingNotification>
+{
+    public Task HandleAsync(uSyncImportStartingNotification notification, CancellationToken cancellationToken)
+    {
+        if (types.Get("home")?.PropertyTypeExists("heroKicker") != true) return Task.CompletedTask;
+        if (content.GetRootContent().FirstOrDefault(c => c.ContentType.Alias == "home") is not { } home) return Task.CompletedTask;
+        Dictionary<string, string?> Values(bool published) =>
+            HomeSections.FlatAliases.ToDictionary(a => a, a => home.GetValue(a, published: published)?.ToString());
+        keyValues.SetValue(HomeSections.SnapshotKey, JsonSerializer.Serialize(new HomeSections.Snapshot(Values(false), Values(true))));
+        log.LogInformation("Home sections: flat values of home {Id} saved before the uSync import.", home.Id);
+        return Task.CompletedTask;
+    }
+}
+
+// Step 2 above: "home-sections-1" in the SmokeMkk migration plan (Mail.MigrateAsync), so it runs once per database.
+// Fresh install: no `home` yet, nothing to do (the seeder creates `sections`). Existing `home`: `sections` from the saved
+// values, with the publish state kept — published without pending edits → published; published with a pending draft → the
+// published version gets the sections built from the published values, then the draft (every other property and the node
+// name too) is put back on top, unpublished; never published → saved only.
+public class HomeSectionsStep(IMigrationContext context, IContentService content, IContentTypeService types, IKeyValueService keyValues,
+    IJsonSerializer json, ILogger<HomeSectionsStep> log) : AsyncMigrationBase(context)
+{
+    const int SuperUser = -1;
+
+    protected override Task MigrateAsync()
+    {
+        if (content.GetRootContent().FirstOrDefault(c => c.ContentType.Alias == "home") is not { } home)
+        {
+            log.LogInformation("Home sections: no home node yet; the seeder creates the sections.");
+            return Task.CompletedTask;
+        }
+        if (!string.IsNullOrWhiteSpace(home.GetValue<string>("sections")))
+        {
+            log.LogInformation("Home sections: home {Id} already has sections; nothing copied.", home.Id);
+            return Task.CompletedTask;
+        }
+        var saved = keyValues.GetValue(HomeSections.SnapshotKey) is { Length: > 0 } s ? JsonSerializer.Deserialize<HomeSections.Snapshot>(s) : null;
+        if (saved is null)
+        {
+            log.LogWarning("Home sections: no saved flat values for home {Id}; building the sections from the §6 seed texts.", home.Id);
+            var seed = Seeder.HomeSeed(json, types.Get("machineSlide")!.Key);
+            saved = new(seed, seed);
+        }
+
+        var keys = HomeSections.NewKeys();   // the same block keys in the published version and the draft
+        var wasPublished = home.Published;
+        var hadDraft = home.Published && home.Edited;
+        if (hadDraft)
+        {
+            var draft = home.Properties.ToDictionary(p => p.Alias, p => p.GetValue());
+            var draftName = home.Name;
+            foreach (var p in home.Properties) p.SetValue(p.GetValue(published: true));
+            home.Name = home.PublishName;
+            home.SetValue("sections", HomeSections.Build(types, json, saved.Published, keys));
+            Publish(home);
+            foreach (var (alias, value) in draft) home.SetValue(alias, value);
+            home.Name = draftName;
+            home.SetValue("sections", HomeSections.Build(types, json, saved.Draft, keys));
+            content.Save(home, SuperUser);
+        }
+        else
+        {
+            home.SetValue("sections", HomeSections.Build(types, json, saved.Draft, keys));
+            if (wasPublished) Publish(home); else content.Save(home, SuperUser);
+        }
+        Delete.FromTable(Constants.DatabaseSchema.Tables.KeyValue).Row(new { key = HomeSections.SnapshotKey }).Do();
+        RebuildCache = true;   // the published cache picks up the new version even if the migration scope held back notifications
+        log.LogInformation("Home sections: 5 sections built on home {Id} (published: {Published}, pending draft kept: {Draft}).",
+            home.Id, wasPublished, hadDraft);
+        return Task.CompletedTask;
+    }
+
+    void Publish(IContent home)
+    {
+        content.Save(home, SuperUser);
+        var result = content.Publish(home, ["*"], SuperUser);
+        if (!result.Success) throw new InvalidOperationException($"Home sections: publishing home failed: {result.Result}.");
     }
 }

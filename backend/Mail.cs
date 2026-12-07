@@ -140,14 +140,25 @@ static class Mail
 {
     public const string DefaultFrom = "website@smokemkk.de";
 
-    // Runs the plan after Umbraco's boot (Program.cs), before the seeder and before the sender starts.
+    // Runs the plan after Umbraco's boot (Program.cs) — i.e. after uSync's startup import —, before the seeder and before the
+    // sender starts. The plan name predates R-B7; the executed state is stored under it, so it stays.
+    // §5.6 (R-B7) "home-sections-1": builds home.sections from the values saved before the import (HomeSections in Seeder.cs).
+    // Added only once uSync has created `sections` and the element types, so a failed import is a Warning and the next start
+    // retries (like the seeder) instead of marking the step done; once done, it always stays in the plan.
     public static async Task MigrateAsync(IServiceProvider services)
     {
         if (services.GetRequiredService<IRuntimeState>().Level != RuntimeLevel.Run) return;
+        var keyValues = services.GetRequiredService<IKeyValueService>();
         var plan = new MigrationPlan("SmokeMkk.OutboundMail");
         plan.From(string.Empty).To<CreateOutboundMail>("outbound-mail-1");
-        await new Upgrader(plan).ExecuteAsync(services.GetRequiredService<IMigrationPlanExecutor>(),
-            services.GetRequiredService<ICoreScopeProvider>(), services.GetRequiredService<IKeyValueService>());
+        var upgrader = new Upgrader(plan);
+        if (keyValues.GetValue(upgrader.StateValueKey) == "home-sections-1" || HomeSections.Ready(services.GetRequiredService<IContentTypeService>()))
+            plan.To<HomeSectionsStep>("home-sections-1");
+        else
+            services.GetRequiredService<ILoggerFactory>().CreateLogger("SmokeMkk.Cms.HomeSections")
+                .LogWarning("Home sections step postponed: home.sections or its element types missing; is the uSync import done?");
+        await upgrader.ExecuteAsync(services.GetRequiredService<IMigrationPlanExecutor>(),
+            services.GetRequiredService<ICoreScopeProvider>(), keyValues);
     }
 
     // §5.4: every control character (CR, LF, tab and the rest) and the Unicode line/paragraph separators become a space, so a

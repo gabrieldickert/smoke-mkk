@@ -769,6 +769,65 @@ The owner found "Speichern und Vorschau" broken: Umbraco's own preview renders R
 
 **Not in preview (known ceiling):** `location`/`machine`/stock come from the backend's `/api` routes (published cache) — unpublished site changes show only after publishing. The token is a bearer capability for all drafts for one hour; editors only.
 
+### 5.6 Home page sections (tickets R-B7 / R-F6, owner 2026-12-07: "Reihenfolge + ein/aus")
+
+Editors manage the home page's sections inside "Startseite": reorder them, switch them off, edit their texts there. Each section exists once; new block types can be added to the same list later.
+
+**Content model.** `home` keeps `metaTitle`, `metaDescription`; every other `home` property moves into one element type per section. New `home` property `sections` (Abschnitte) *Block List*, allowed element types:
+
+| element type (alias) | backoffice name | properties (aliases and editors unchanged from §5.1) |
+|---|---|---|
+| `homeHeroSection` | Kopfbereich (Logo) | `active` · `heroKicker`, `heroLogoAlt` |
+| `homeSliderSection` | Slider & Einleitung | `active` · `sliderLead`, `sliderWords`, `sliderTail`, `heroLead`, `heroCta` |
+| `homeUspSection` | Vorteile | `active` · `uspTitle`, `uspLead`, `uspItems` |
+| `homeMachinesSection` | Automaten-Typen | `active` · `insideTitle`, `insideLead`, `machineSlides` (the existing `machineSlide` Block List) |
+| `homeLocationsSection` | Standorte & Karte | `locationsTitle`, `locationsKicker`, `locationsLead` — **no** `active`: the store finder is the site's purpose and cannot be switched off |
+
+- `active` (Anzeigen) uses the existing *Toggle* data type that defaults to on (`AktivStandardAn`). Each block shows its backoffice name plus its title or kicker as the label, so editors can tell blocks apart while reordering.
+- **Existing data (backend):** a one-time step in the existing Umbraco migration plan builds `sections` on the `home` node from today's flat values. The order is Hero, Slider, Vorteile, Automaten-Typen, Standorte, all `active`. It publishes when `home` was published, so the live page doesn't change. Only after that copy are the flat properties removed from `home` (uSync + node). No content may be lost, whichever order uSync's startup import and the migration run in. The seeder (fresh install) creates `sections` directly with the §6 values.
+- **Delivery API (contract with the frontend):** `home.properties.sections.items[].content` = `{ contentType: <alias>, properties: { ... } }`, in editor order. Settings model: none.
+- **Frontend rules (R-F6):**
+  - Render the blocks in list order and skip those with `active === false`; a missing `active` counts as on.
+  - Duplicates: only the first block of each type renders.
+  - If no `homeLocationsSection` exists, the store finder still renders, at the end, with the §6 fallbacks.
+  - `heroCta` keeps scrolling to the store finder wherever it is. "First block of each type" counts the first one even when it is switched off, so a later duplicate does not stand in for it (PM after R-F6). With the hero off, the page renders a visually hidden `<h1>` from `metaTitle`, so it always has exactly one `<h1>` (PM after R-F6).
+  - `metaTitle`/`metaDescription` stay on `home`.
+  - `/api/_content/home` keeps a shape the page can render: `sections` as an ordered list of typed objects instead of the flat fields.
+
+### 5.7 Vendon master-data sync (ticket R-B8 = Pflichtenheft ST7, owner 2026-12-07: "keine Doppelpflege")
+
+Sites and machines were seeded once (R1) and nothing synced them since. On 2026-12-07, Vendon listed 42 machines and 26 locations while the site had 39 machines and 24 sites ([40] Fulda-Bronnzell and [41] Burgsinn were missing). From now on Vendon is the source for the fields it owns. Editors keep their own fields and decide what goes public.
+
+**Vendon input (untrusted, only these fields are read):**
+- `GET location?limit=&offset=` → `id`, `address` (e.g. `"Alte Dorfstraße 2a, 63584 Gründau, Germany"`, sometimes with a leading space), `gps.lat`, `gps.lon`.
+- `GET machine?limit=&offset=` → `id`, `name`, `location_id`, `inactive`, `picture_url`.
+- A machine counts only if its `name` starts with `[NN]`, where NN = our machine `number`. Names without the prefix (e.g. "OMS GmbH-Weiskirchen_Defekt") are skipped and logged once per process.
+- Address parse: `^\s*(?<street>.+?),\s*(?<zip>\d{5})\s+(?<city>.+?)(?:,\s*(?:Germany|Deutschland))?\s*$`. If it doesn't match, the address fields are left alone and a warning is logged.
+
+**Field ownership** (backoffice editor = *Label*, i.e. read-only for everyone; the backend writes them on every pass):
+
+| doc type | Vendon-owned (Label, updated every pass) | editor-owned (set once at creation, never written again) |
+|---|---|---|
+| `location` | `vendonLocationId` (new), `street`, `postalCode`, `city`, `lat`, `lng`, `vendonStatus` (new) | node name, `slug`, `googleMapsUrl`, note, access, photos and every other R2+ field |
+| `machine` | `number`, `vendonId`, `vendonName` (new, the raw Vendon name), `vendonStatus` (new) | node name, `label`, `pictureUrl`, `hideHere`/`showHere` and every other field |
+
+Every Vendon-owned property gets a German description: `Wird automatisch aus Vendon übernommen.`
+
+**Rules:**
+- A hosted service runs every 15 minutes, with the first pass 2 minutes after start. The same Vendon client and 403/backoff behaviour as the stock poller.
+- **Matching.** Machine node ↔ Vendon machine by `number` (from `[NN]`). If `vendonId` differs, Vendon wins and a warning is logged. Location node ↔ Vendon location by `vendonLocationId`. On the first pass this is filled for existing locations from their machines' Vendon `location_id` (most common value).
+- **New Vendon machine** (unknown `number`):
+  - Create an **unpublished** `machine`: node name `Automat {NN}` plus ` {label}`, where label = the trailing `(…)` of the Vendon name if present; `pictureUrl` = `picture_url`.
+  - Its parent is the location with that `vendonLocationId`. If there is none, create an **unpublished** `location` from the Vendon location: node name `SMOKE {city}`, a unique `slug` from the city (umlauts folded, `-2`… on collision), `googleMapsUrl` `https://www.google.com/maps/search/?api=1&query={lat},{lng}`.
+  - New nodes get `vendonStatus` = `Neu aus Vendon – wartet auf Freigabe`. The backend never publishes anything.
+- **Updates.** Vendon-owned fields are written when they differ.
+  - A published node with no pending draft is saved and published again (only these fields changed). A node with editor changes pending is only saved, so the backend never publishes an editor's draft (the same rule as §5.3 product nodes).
+  - Every changed value is logged at Information as `node · field · old → new` (no keys).
+  - Once a node is published, the next pass clears `vendonStatus`, unless it is "gelöscht".
+- **Gone from Vendon** (number no longer listed, or `inactive: true`): `vendonStatus` = `In Vendon nicht mehr vorhanden`. Never deleted or unpublished; the editor decides.
+- **Moved in Vendon** (the machine's `location_id` points to another location): log a warning and leave the node where it is. // ponytail: moving nodes automatically when it happens often.
+- **Safety.** On the first pass against the existing DB, the backend logs every change it would make. Take a DB backup before the first run. The stock poller keeps reading only published machines, and `/api` shapes are unchanged.
+
 ## 6. German UI copy — decided once, by the PM
 
 Informal *du*. No exclamation marks except the hero and rows marked *owner's wording*. Name the outcome, not the mechanism.
@@ -973,6 +1032,10 @@ Runs once, by the PM, after both specialists have reported. A specialist's own b
 | **R-FX1** — **Done 2026-12-07** (PM found a second cause: Nitro's fetch followed Umbraco's redirects, so `/authorize` came back 200 and the browser never got the code; the proxy now uses `redirect: 'manual'` and passes every 3xx with its Location. PM checks: PKCE sign-in through `:5174` and `:5000` → token 200; browser sign-in through `:5174` as `test@test.de` opens the backoffice. Dev DB: local Administrator `test@test.de` created) | smokemkk-backend + smokemkk-frontend | Backoffice behind the Nuxt proxy (PM 2026-12-07, found by the owner: `http://localhost:5174/umbraco` → `invalid_request: The specified 'redirect_uri' is not valid for this host`; in compose `web` is the only way in, so the backoffice was unreachable there). **Frontend** `server/middleware/proxy.ts`: besides `x-forwarded-for`, send `x-forwarded-host` = the request's `Host` and `x-forwarded-proto` = the request's protocol, both overwritten, never passed through from the client. **Backend** `Program.cs`: `ForwardedHeaders` adds `XForwardedHost` and `XForwardedProto`, same known proxies/networks as today. **Dev only** (`appsettings.Development.json`): `Umbraco:CMS:Security:UserPassword:RequiredLength` 4 so the owner's local test user `test@test.de` works; `appsettings.json` keeps 12. Behind Caddy (later) Nuxt must forward Caddy's proto instead of its own `http` | `dotnet build -warnaserror`, `npm run build`; sign-in to the backoffice works through `:5174/umbraco` and `:5000/umbraco`; local user `test@test.de` signs in | R-B5 |
 | **R-B6** — **Done 2026-12-07** (Umbraco's own preview option is hidden via the manifest's `overwrites` (no JavaScript); token self-check `PreviewUrls.Check()` at startup with a fixed vector shared with R-F5; `SITE_URL` trailing slash trimmed; empty `SITE_URL`/key → no preview URL, backoffice behaviour then not checked) | smokemkk-backend | `backend/**` — §5.5 backend: `smokePreview` URL provider (token, path by doc type, `SITE_URL`), `App_Plugins/SmokePreview/umbraco-package.json` previewOption, `Smoke:SiteUrl`/`SITE_URL` with the dev default | `dotnet build -warnaserror`; the provider's URL for home, Impressum, a form page and a job (log or a tiny check) has the right path and a token Nuxt accepts; normal Delivery API routes/URLs unchanged | R-FX1 |
 | **R-F5** — **Done 2026-12-07** (accepted: two-function `node:crypto` declaration in `shared/types/node-crypto.d.ts` instead of adding `@types/node`; token check `node frontend/scripts/check-preview-token.mjs`; badge on the accent colour (10.6:1) with a dark focus ring; GA off while preview is active. PM end-to-end: a saved, unpublished hero kicker → backoffice preview URL `http://localhost:5174/?preview=…` → 302 + cookie → draft and badge shown; public `/` shows the published text) | smokemkk-frontend | `frontend/**` — §5.5 frontend: `?preview=` middleware + cookie, uncached `Preview: true` reads while active, `/api/_content/preview`, badge + exit link, no analytics while active; §6 preview strings | `npm run build` + typecheck; with a token built per §5.5: a draft change to the hero kicker shows on `/` with the badge, not without the cookie; expired/forged token → no preview; `?preview=off` ends it | R-FX1 |
+| **R-B7** — **Done 2026-12-07**. uSync's startup import removes missing properties (and their values) before migrations run, so a `HomeSnapshot` handler on `uSyncImportStartingNotification` saves home's flat values into `umbracoKeyValue` first. Step `home-sections-1` in the existing migration plan builds `sections` from that copy and keeps the published state; a pending draft stays a draft. Block labels use UFM: `Vorteile – {umbValue: uspTitle}` etc. The toggles are stored explicitly as `true` (the default-on exists only in the editor). Backup before the run: `SmokeMkk-before-RB7.bak` in the scratchpad. PM check: reordering (Vorteile above Slider) and switching off Automaten-Typen show up in the Delivery API and in Nuxt's home sections, then restored | smokemkk-backend | `backend/**` — §5.6 backend: five element types, `home.sections` Block List with block labels, flat `home` properties removed, one-time migration of the existing `home` values into `sections` (published state kept), seeder fills `sections` on a fresh install | `dotnet build -warnaserror`; existing dev DB after restart: Delivery API `home` has `sections` with 5 items carrying today's texts, live page unchanged, no flat properties left; second restart: nothing changes; fresh install (`fresh.ps1`): same 5 sections from §6 | R-B6 |
+| **R-F6** | smokemkk-frontend | `frontend/**` — §5.6 frontend: map `sections`, render the home page in block order, skip inactive, first block per type, store finder always present, CTA scroll target unchanged | `npm run build` + typecheck; with the R-B7 data the page looks as today at 1280/375; PM: reorder (Vorteile above Slider), switch off Automaten-Typen → page follows after publish and in preview | R-B7 contract (§5.6), can run in parallel |
+| **R-B9** | smokemkk-backend | `backend/**` — add `Umbraco.Community.DynamicImages.uSync` 1.0.0 (owner, §10) to the csproj; no configuration beyond what the package needs to start; its templates/fonts go to `backend/uSync/` through its handlers | `dotnet build -warnaserror`; restart: startup clean, the package's migrations ran, its backoffice section is listed for Administrators, uSync startup import still clean; `/api/*` and Delivery API unchanged | R-B7 (same files) |
+| **R-B8** | smokemkk-backend | `backend/**` — §5.7 = Pflichtenheft ST7: Vendon-owned fields as Label (uSync), new `vendonLocationId`/`vendonName`/`vendonStatus`, 15-minute sync service (create unpublished, update owned fields, mark gone, never delete/publish drafts), first-pass backfill of `vendonLocationId`, change log | `dotnet build -warnaserror`; DB backup first; restart: the log lists the first-pass changes, [40] and [41] appear unpublished with "Neu aus Vendon – wartet auf Freigabe" (Burgsinn as a new unpublished location, Fulda-Bronnzell where it belongs), the 39 published machines stay published, `/api/locations` unchanged; second pass: no changes; the defective unit without a prefix is skipped | R-B7 (same files) |
 | **T-R4** | PM | §7 forms checks + the K-acceptance tests of the Pflichtenheft that run locally; commit | green | R-B4, R-F4 |
 
 ### 9.2 Alpha tickets (history, done)
@@ -1050,7 +1113,7 @@ B1 and F1 run **in parallel** — disjoint paths, contract already fixed. The mi
 
 ## 10. Deliberately skipped — add when …
 
-**Rebuild (2026-12-07).** Dependencies allowed for R1 beyond the alpha's: `Umbraco.Cms`, `uSync` (backend), `nuxt` (frontend; it replaces vue, vue-router and vite as direct deps). Everything else below still needs a PM decision. Next tickets after R1, in Pflichtenheft order (each gets an §9.1 row when it starts):
+**Rebuild (2026-12-07).** Dependencies allowed for R1 beyond the alpha's: `Umbraco.Cms`, `uSync` (backend), `nuxt` (frontend; it replaces vue, vue-router and vite as direct deps). Everything else below still needs a PM decision. **Owner 2026-12-07:** `Umbraco.Community.DynamicImages.uSync` 1.0.0 (MIT, Paul Seal; published 2026-12-03, new). It pulls in `Umbraco.Community.DynamicImages` 1.0.0, which generates Open Graph share images on publish from templates designed in its own backoffice section, plus `SixLabors.ImageSharp.Drawing` and `uSync.Extend`. Ticket R-B9. Showing the image on the site (`og:image`) is a later frontend ticket, once a template exists. Next tickets after R1, in Pflichtenheft order (each gets an §9.1 row when it starts):
 - ~~Forms K1–K10 + mail queue, K7, K8, job ads K4~~ → tickets R-B4 / R-F4 (§5.4). K11 stays out.
 - Product wishes + votes B12 (`Vote` table, `smk_vote` cookie — legal check open).
 - ~~`product` and `category` doc types (B8, B11, B9, L5, NF6)~~ → tickets R-B3 / R-F3 (§5.3); banner A3 too.
