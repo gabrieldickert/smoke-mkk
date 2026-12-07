@@ -242,6 +242,40 @@ html.light {
   color-scheme: light;
 }
 
+/* Editor rich text (legal pages, form-page intros, job texts; R-F4 moved it here from
+   LegalPage.vue so all three share it): the alpha's LegalView look. Anton h2/h3 (text-2xl, 3xl from
+   sm) with 2.5 rem above every heading but the first, 0.75 rem between a heading and its text, the
+   Impressum address unslanted, links underlined like the footer's mail link; long URLs break
+   anywhere so they stay inside a 320 px column. */
+.rich-text h2,
+.rich-text h3 {
+  @apply heading mt-10 text-2xl sm:text-3xl;
+}
+.rich-text > :first-child {
+  @apply mt-0;
+}
+.rich-text p,
+.rich-text address,
+.rich-text ul,
+.rich-text ol {
+  @apply mt-3;
+}
+.rich-text p + p {
+  @apply mt-6;
+}
+.rich-text address {
+  @apply not-italic;
+}
+.rich-text ul {
+  @apply list-disc pl-6;
+}
+.rich-text ol {
+  @apply list-decimal pl-6;
+}
+.rich-text a {
+  @apply rounded-md underline decoration-foreground/40 decoration-1 underline-offset-4 transition-colors duration-200 wrap-anywhere hover:decoration-primary;
+}
+
 /* Hero backdrop (F36, the draft's vertical gradient). */
 .hero-backdrop {
   background: linear-gradient(180deg, var(--hero-top), var(--hero-mid) 70%, var(--hero-bottom));

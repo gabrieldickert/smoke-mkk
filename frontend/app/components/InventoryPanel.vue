@@ -967,9 +967,10 @@ const detailBox =
                         :key="p.name"
                         class="flex items-center gap-2 text-sm leading-snug"
                       >
-                        <!-- R3: the smaller thumbnail (32 px, the same fixed box). §5.3 SearchProduct
-                             has no category, so the placeholder is the neutral parcel pictogram. -->
-                        <ProductThumb small :src="p.imageUrl ?? null" :alt="p.name" category="Other" />
+                        <!-- R3: the smaller thumbnail (32 px, the same fixed box). Decorative (§6 R3
+                             after R-F3: alt="", the row already reads the name). Pictogram from
+                             SearchProduct.category (§5.3, R-F4); Other while a backend omits it. -->
+                        <ProductThumb small :src="p.imageUrl ?? null" alt="" :category="p.category ?? 'Other'" />
                         <span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
                         <span
                           :class="[

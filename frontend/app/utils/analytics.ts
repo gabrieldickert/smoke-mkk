@@ -105,8 +105,9 @@ export function setConsent(analytics: boolean) {
   }
 }
 
-// Custom events (§4.3 F44): no free text, no personal data. No-op without consent and gtag.
-export function track(name: 'location_opened' | 'search', params: Record<string, string | number>) {
+// Custom events (§4.3 F44, §6 R4 L4): no free text, no personal data. No-op without consent and
+// gtag. form_submit carries `{ form_kind }` only, sent after a successful post (FormShell.vue).
+export function track(name: 'location_opened' | 'search' | 'form_submit', params: Record<string, string | number>) {
   if (loaded && consent() === true) window.gtag?.('event', name, params)
 }
 

@@ -3,11 +3,13 @@
 // (CLAUDE.md §5.5). Unknown paths: §6 notFound.title; every other status (e.g. a legal page whose
 // text Umbraco could not deliver): §6 error.title (R-F2). Both with notFound.link home.
 import type { NuxtError } from '#app'
-import { strings as S } from '~/utils/strings'
+import { fill, strings as S } from '~/utils/strings'
 
 const props = defineProps<{ error: NuxtError }>()
 const title = computed(() => S[props.error.statusCode === 404 ? 'notFound.title' : 'error.title'])
-useHead({ title })
+// PM after R-F4: `{title} – Smoke MKK` for title and og:title.
+const pageTitle = computed(() => fill(S['title.page'], { heading: title.value }))
+useSeoMeta({ title: pageTitle, ogTitle: pageTitle })
 </script>
 
 <template>

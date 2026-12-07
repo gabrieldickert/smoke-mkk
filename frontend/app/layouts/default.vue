@@ -64,14 +64,6 @@ function toTop(e: MouseEvent) {
   e.preventDefault()
   window.scrollTo({ top: 0, behavior: scrollBehavior() })
 }
-
-// header.contact → the footer (#kontakt) on every page. Focus follows (like the hero CTA and
-// #standorte), so the next Tab continues in the footer, not back in the header.
-function toContact() {
-  const footer = document.getElementById('kontakt')
-  footer?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
-  footer?.focus({ preventScroll: true })
-}
 </script>
 
 <template>
@@ -128,11 +120,11 @@ function toContact() {
           <NuxtLink :to="{ path: '/', hash: '#standorte' }" class="nav-link inline-flex" @click="toLocations">{{
             S['header.locations']
           }}</NuxtLink>
-          <a
-            href="#kontakt"
+          <!-- §6 R4: header.contact → the contact form page (was the footer #kontakt). -->
+          <NuxtLink
+            to="/kontakt"
             class="heading inline-flex h-11 items-center rounded-full bg-primary px-3 text-2xl leading-none tracking-[0.04em] text-primary-foreground transition duration-200 hover:brightness-110 min-[375px]:px-4 lg:px-12"
-            @click.exact.prevent="toContact"
-            >{{ S['header.contact'] }}</a
+            >{{ S['header.contact'] }}</NuxtLink
           >
         </nav>
       </div>
@@ -194,13 +186,14 @@ function toContact() {
     </main>
 
     <!-- Footer (docs/PLAN.md §4.3 "Website draft" 8, F36): #kontakt, the #0E0F18 bar. Centre:
-         footer.email (mailto), footer.claim, then Instagram · Datenschutz · Impressum (F47). Left and right
-         the decorative Modak words (aria-hidden, one word group per line, from lg: below that they
-         would squeeze the centre). Focusable (-1) so header.contact can move focus here. -->
+         footer.email (mailto), footer.claim, then Instagram · Datenschutz · Impressum (F47) and the
+         three form pages (§6 R4). Left and right the decorative Modak words (aria-hidden, one word
+         group per line, from lg: below that they would squeeze the centre). From lg the centre may
+         shrink (flex-initial), so the longer link row wraps instead of pushing the words off the
+         page. The #kontakt anchor stays (§6 R4); header.contact now opens /kontakt. -->
     <footer
       id="kontakt"
-      tabindex="-1"
-      class="scroll-mt-[var(--header-h)] bg-bar px-6 py-16 focus:outline-none lg:px-[clamp(1.5rem,5vw,4.75rem)] lg:py-24"
+      class="scroll-mt-[var(--header-h)] bg-bar px-6 py-16 lg:px-[clamp(1.5rem,5vw,4.75rem)] lg:py-24"
     >
       <div class="mx-auto flex max-w-[90rem] items-center justify-between gap-10">
         <p aria-hidden="true" class="footer-decor hidden lg:block">
@@ -208,7 +201,7 @@ function toContact() {
             ><br v-if="i" />{{ group }}</template
           >
         </p>
-        <div class="flex min-w-0 flex-1 flex-col items-center gap-4 text-center lg:flex-none">
+        <div class="flex min-w-0 flex-1 flex-col items-center gap-4 text-center lg:flex-initial">
           <p v-if="email" class="text-[clamp(1.375rem,2.2vw,2rem)] leading-snug font-bold text-balance">
             {{ S['footer.emailPrefix'] }}
             <a
@@ -247,6 +240,10 @@ function toContact() {
             </a>
             <NuxtLink to="/datenschutz" class="footer-link">{{ S['footer.privacy'] }}</NuxtLink>
             <NuxtLink to="/impressum" class="footer-link">{{ S['footer.imprint'] }}</NuxtLink>
+            <!-- §6 R4: the three form pages after Impressum/Datenschutz, same row (wraps on phones). -->
+            <NuxtLink to="/standortpartner" class="footer-link">{{ S['footer.partner'] }}</NuxtLink>
+            <NuxtLink to="/grosshandel" class="footer-link">{{ S['footer.wholesale'] }}</NuxtLink>
+            <NuxtLink to="/karriere" class="footer-link">{{ S['footer.jobs'] }}</NuxtLink>
             <!-- §6 footer.consent (F44, only when GA is configured): reopens the consent banner. -->
             <button v-if="GA_ID" type="button" class="footer-link cursor-pointer" @click="openConsent">
               {{ S['footer.consent'] }}

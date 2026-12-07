@@ -96,7 +96,81 @@ export const strings = {
   'notFound.title': "Diese Seite gibt's nicht.",
   'notFound.link': 'Zur Startseite',
   'error.title': "Da ist gerade etwas schiefgelaufen. Versuch's gleich noch mal.", // every status but 404 (R-F2)
+
+  // §6 "New for R4" (forms, R-F4). Nav: footer links after Impressum/Datenschutz; header.contact → /kontakt.
+  'footer.partner': 'Standortpartner werden',
+  'footer.wholesale': 'Großhandel',
+  'footer.jobs': 'Karriere',
+  'jobs.empty': 'Gerade ist keine Stelle offen. Eine Initiativbewerbung kannst du uns trotzdem schicken.',
+  // Field labels (§6 R4 "Field labels", also the `Feld:` labels in the backend's mail). §6 names no
+  // keys for them; `field.*` is the frontend's key naming, the texts are verbatim.
+  'field.company': 'Firma',
+  'field.contactName': 'Ansprechpartner',
+  'field.siteAddress': 'Adresse des möglichen Standorts',
+  'field.siteType': 'Art des Standorts',
+  'field.siteType.petrol': 'Tankstelle',
+  'field.siteType.kiosk': 'Kiosk / Einzelhandel',
+  'field.siteType.gastro': 'Gastronomie',
+  'field.siteType.leisure': 'Freizeit / Sport',
+  'field.siteType.office': 'Gewerbe / Büro',
+  'field.siteType.other': 'Sonstiges',
+  'field.siteTypeOther': 'Welche Art?',
+  'field.email': 'E-Mail',
+  'field.phone': 'Telefon',
+  'field.message': 'Nachricht',
+  'field.customerType': 'Kundentyp',
+  'field.customerType.business': 'gewerblich',
+  'field.customerType.private': 'privat',
+  'field.companyName': 'Firmenname',
+  'field.products': 'Produkte und Mengen',
+  'field.topic': 'Anliegen',
+  'field.topic.general': 'Allgemeine Frage',
+  'field.topic.fault': 'Störung am Automaten',
+  'field.topic.other': 'Sonstiges',
+  'field.name': 'Name',
+  'field.location': 'Standort',
+  'field.machine': 'Automat',
+  'field.machineOption': 'Automat {number}', // + " {label}" when the machine has one
+  'field.occurredAt': 'Wann ist es passiert?',
+  'field.amountEuro': 'Betrag in Euro',
+  'field.faultMessage': 'Was ist passiert?', // message label for a fault
+  'field.job': 'Stelle',
+  'form.requiredMark': '*',
+  'form.required': '* Pflichtfeld',
+  'form.submit': 'Absenden',
+  'form.sending': 'Wird gesendet …',
+  'form.success.title': 'Danke, ist angekommen.',
+  'form.success.body': 'Wir melden uns so schnell wie möglich.',
+  'form.success.mail': 'Eine Bestätigung ist unterwegs an {email}.',
+  'form.error.generic':
+    "Das hat nicht geklappt. Versuch's bitte in ein paar Minuten noch mal oder schreib uns an {email}.",
+  'form.error.rate': 'Das waren ein paar Anfragen zu viel. Bitte warte ein paar Minuten.',
+  'form.error.required': 'Bitte ausfüllen.',
+  'form.error.email': 'Bitte gib eine gültige E-Mail-Adresse an.',
+  'form.error.contact': 'Bitte gib eine E-Mail-Adresse oder eine Telefonnummer an.',
+  'form.error.tooLong': 'Bitte kürzer fassen (höchstens {max} Zeichen).',
+  'form.error.amount': 'Bitte als Betrag angeben, z. B. 2,50.',
+  'form.error.invalid': 'Bitte prüf diese Angabe noch mal.', // PM after R-B4: the server's `invalid` code
+  // {Datenschutzerklärung} marks the link text (to /datenschutz).
+  'form.privacy':
+    'Wir nutzen deine Angaben nur, um deine Anfrage zu bearbeiten. Die Nachricht geht per E-Mail an uns und wird gelöscht, sobald sie erledigt ist und keine Aufbewahrungspflicht mehr besteht. Mehr in der {Datenschutzerklärung}.',
+  'form.wholesale.notice': 'Unverbindliche Anfrage – kein Kaufvertrag, keine Zahlung.',
+  'form.application.notice':
+    'Unterlagen wie einen Lebenslauf kannst du uns später per E-Mail schicken, wenn wir danach fragen.',
+  'form.honeypot': 'Bitte leer lassen',
+  'form.select.placeholder': 'Bitte wählen', // PM after R-F4: the empty first option of every select
+  // PM after R-F4: <title> and og:title of every subpage (form pages, legal pages, 404/error); the
+  // home page keeps the §6 site title.
+  'title.page': '{heading} – Smoke MKK',
 } as const
+
+// Splits a §6 template around one `{…}` placeholder, so the part inside can be rendered as a link
+// (form.privacy's {Datenschutzerklärung}, form.error.generic's {email}). No placeholder: all in `before`.
+export function splitAt(template: string) {
+  const m = /\{([^}]+)\}/.exec(template)
+  if (!m) return { before: template, inner: '', after: '' }
+  return { before: template.slice(0, m.index), inner: m[1] ?? '', after: template.slice(m.index + m[0].length) }
+}
 
 // §6 machines.alt: {farbe} per carousel colour key (§5.1 machineSlide.color).
 export const machineColourWord: Record<string, string> = {

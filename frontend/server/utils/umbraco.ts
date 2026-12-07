@@ -4,10 +4,20 @@
 // aliases the site renders are read; everything else in the response is dropped here, so the
 // browser gets no more than it shows (stockLowPercent and staleMinutes stay on the server).
 
-import type { BannerContent, HomeContent, LegalContent, SettingsContent } from '#shared/types/content'
+import type {
+  BannerContent,
+  FormPageContent,
+  HomeContent,
+  JobContent,
+  LegalContent,
+  SettingsContent,
+} from '#shared/types/content'
 
 type Props = Record<string, unknown>
 interface Item {
+  id?: string
+  name?: string
+  contentType?: string
   properties?: Props
 }
 
@@ -133,4 +143,48 @@ export const getBanner = defineCachedFunction(
       (await delivery<{ items?: Item[] }>('/?filter=contentType:banner&sort=sortOrder:asc&take=1')).items?.[0],
     ),
   { ...cache, name: 'content-banner', getKey: () => 'banner' },
+)
+
+// §5.4 formPage by route (/standortpartner/, /grosshandel/, /kontakt/, /karriere/). null when the
+// node is not a formPage or carries no known formKind: the page then answers 404. A missing node
+// throws (Delivery API 404), and the route turns that into 404 as well.
+const FORM_KINDS = ['partner', 'wholesale', 'contact', 'application'] as const
+
+function mapFormPage(item: Item): FormPageContent | null {
+  if (item.contentType !== 'formPage') return null
+  const p = item.properties ?? {}
+  const formKind = choice(p.formKind) as FormPageContent['formKind']
+  if (!FORM_KINDS.includes(formKind)) return null
+  return {
+    heading: str(p.heading),
+    intro: str((p.intro as { markup?: unknown } | null)?.markup),
+    formKind,
+    metaDescription: str(p.metaDescription),
+  }
+}
+
+export const getFormPage = defineCachedFunction(
+  async (slug: string) => mapFormPage(await delivery<Item>(`/item/${slug}`)),
+  { ...cache, name: 'content-form', getKey: (slug: string) => slug },
+)
+
+// §5.4 jobs for /karriere/: published (Umbraco's schedule), then `active` true, in backoffice order.
+function mapJob(item: Item): JobContent | null {
+  const p = item.properties ?? {}
+  if (p.active !== true || typeof item.id !== 'string') return null
+  return {
+    id: item.id,
+    title: str(item.name),
+    place: str(p.place),
+    scope: str(p.scope),
+    body: str((p.body as { markup?: unknown } | null)?.markup),
+  }
+}
+
+export const getJobs = defineCachedFunction(
+  async () =>
+    ((await delivery<{ items?: Item[] }>('/?filter=contentType:job&sort=sortOrder:asc&take=50')).items ?? [])
+      .map(mapJob)
+      .filter((j): j is JobContent => j !== null),
+  { ...cache, name: 'content-jobs', getKey: () => 'jobs' },
 )

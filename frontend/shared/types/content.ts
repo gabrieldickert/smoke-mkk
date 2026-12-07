@@ -48,3 +48,22 @@ export interface BannerContent {
   link: { href: string; newTab: boolean } | null // Multi URL Picker, max 1
   image: { url: string; width: number; height: number } | null // Media Picker, single image
 }
+
+// §5.4 formPage (R-F4): one of the four form pages, read by route. formKind decides the form.
+export type FormPageKind = 'partner' | 'wholesale' | 'contact' | 'application'
+export interface FormPageContent {
+  heading: string
+  intro: string // rich text markup (trusted editors), rendered with v-html
+  formKind: FormPageKind
+  metaDescription: string
+}
+
+// §5.4 job: a published job whose `active` toggle is on. `id` is the node key (GUID), the
+// ApplicationForm.jobId the backend checks.
+export interface JobContent {
+  id: string
+  title: string // node name
+  place: string
+  scope: string
+  body: string // rich text markup
+}
