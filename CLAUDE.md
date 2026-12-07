@@ -56,7 +56,7 @@ Do not run two PM sessions against the same working tree; they share no context 
 ## 3. Layout
 
 ```
-backend/     Umbraco 17 site — Program.cs (§5 routes), Vendon.cs (poller), Seeder.cs, uSync/ (doc types), appsettings*.json, Dockerfile
+backend/     Umbraco 17 site — Program.cs (§5 routes), Vendon.cs (poller), Mail.cs (form mail queue), Seeder.cs, uSync/ (doc types), appsettings*.json, Dockerfile
 frontend/    Nuxt 4 — nuxt.config.ts, app/{app.vue,layouts,pages,components,assets,utils}, server/ (Delivery API reads), public/, Dockerfile
 scripts/     dev.ps1 (LocalDB + Umbraco :5000 + Nuxt :5174, no Docker); deploy*.ps1 are alpha tools (retired)
 docs/        PLAN.md (constitution), PFLICHTENHEFT.md (approved requirements, German) — later ADRs as docs/ADR-00N-topic.md

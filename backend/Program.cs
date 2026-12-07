@@ -1,13 +1,21 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HttpOverrides;
 using SmokeMkk.Cms;
 using Umbraco.Cms.Core.Models;
 using Umbraco.Cms.Core.Models.PublishedContent;
 using Umbraco.Cms.Core.Notifications;
 using Umbraco.Cms.Core.PublishedCache;
+using Umbraco.Cms.Core.Services;
 using Umbraco.Cms.Core.Services.Navigation;
 using Umbraco.Extensions;
 
@@ -17,6 +25,13 @@ var builder = WebApplication.CreateBuilder(args);
 // so no value is ever written to a file (docs/PLAN.md §4.2 "Rebuild"). An unset DELIVERY_API_KEY leaves the Delivery API
 // closed (PublicAccess=false in appsettings.json), never open.
 var cfg = builder.Configuration;
+// §5.4 mail: SMTP_* / MAIL_FROM onto Umbraco:CMS:Global:Smtp. SMTP_HOST empty → Umbraco writes .eml files into the pickup
+// folder instead of sending (development; umbraco/Data is git-ignored). Port 465 = TLS on connect, anything else STARTTLS
+// (required, never a silent downgrade). SMTP_USER / SMTP_PASSWORD are mapped only when set and are never logged.
+var smtpHost = cfg["SMTP_HOST"]?.Trim();
+var smtpPort = int.TryParse(cfg["SMTP_PORT"], out var port) && port is > 0 and < 65536 ? port : 587;
+var mailPickup = Path.Combine(builder.Environment.ContentRootPath, "umbraco", "Data", "mail-pickup");
+if (string.IsNullOrEmpty(smtpHost)) Directory.CreateDirectory(mailPickup);
 builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
     {
         ["Umbraco:CMS:Unattended:UnattendedUserName"] = cfg["UMBRACO_ADMIN_NAME"],
@@ -29,6 +44,14 @@ builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         // in the environment (it wins here) wherever that minute matters — production, before the first editor photo.
         ["Umbraco:CMS:Imaging:HMACSecretKey"] = string.IsNullOrEmpty(cfg["Umbraco:CMS:Imaging:HMACSecretKey"])
             ? Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)) : null,
+        ["Umbraco:CMS:Global:Smtp:From"] = string.IsNullOrWhiteSpace(cfg["MAIL_FROM"]) ? Mail.DefaultFrom : cfg["MAIL_FROM"]!.Trim(),
+        ["Umbraco:CMS:Global:Smtp:Host"] = smtpHost,
+        ["Umbraco:CMS:Global:Smtp:Port"] = string.IsNullOrEmpty(smtpHost) ? null : smtpPort.ToString(CultureInfo.InvariantCulture),
+        ["Umbraco:CMS:Global:Smtp:SecureSocketOptions"] = string.IsNullOrEmpty(smtpHost) ? null : smtpPort == 465 ? "SslOnConnect" : "StartTls",
+        ["Umbraco:CMS:Global:Smtp:Username"] = cfg["SMTP_USER"],
+        ["Umbraco:CMS:Global:Smtp:Password"] = cfg["SMTP_PASSWORD"],
+        ["Umbraco:CMS:Global:Smtp:DeliveryMethod"] = string.IsNullOrEmpty(smtpHost) ? "SpecifiedPickupDirectory" : null,
+        ["Umbraco:CMS:Global:Smtp:PickupDirectoryLocation"] = string.IsNullOrEmpty(smtpHost) ? mailPickup : null,
     }
     .Where(p => !string.IsNullOrWhiteSpace(p.Value)));
 
@@ -46,6 +69,47 @@ builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Ad
 builder.Services.AddOutputCache();
 builder.Services.AddProblemDetails();
 builder.Services.AddSingleton<PublishedSite>();
+
+// §5.4 forms and mail queue (K5–K10).
+Mail.Check();   // throws before the host starts if subject sanitising or the retry schedule disagrees with §5.4
+builder.Services.AddSingleton<FormTokens>();
+builder.Services.AddSingleton<FaultSites>();
+builder.Services.AddSingleton<MailQueue>();
+builder.Services.AddHostedService<MailSender>();
+// K8 rate limit, ASP.NET Core's built-in limiter, only on POST /api/forms/*: 5 per client IP per 10 minutes over all four
+// forms (sliding window), then 60 per minute per form route in total. The per-IP limiter runs first, so a blocked client does
+// not use up the shared minute. IPs live only in the limiter's memory. The client IP is RemoteIpAddress after the forwarded
+// headers below, so behind Nuxt each visitor gets their own partition.
+builder.Services.AddRateLimiter(o =>
+{
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    static bool FormPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method) && c.Request.Path.StartsWithSegments("/api/forms");
+    o.GlobalLimiter = PartitionedRateLimiter.CreateChained(
+        PartitionedRateLimiter.Create<HttpContext, string>(c => !FormPost(c) ? RateLimitPartition.GetNoLimiter("") :
+            RateLimitPartition.GetSlidingWindowLimiter("ip " + c.Connection.RemoteIpAddress, _ => new SlidingWindowRateLimiterOptions
+                { PermitLimit = 5, Window = TimeSpan.FromMinutes(10), SegmentsPerWindow = 10, QueueLimit = 0 })),
+        PartitionedRateLimiter.Create<HttpContext, string>(c => !FormPost(c) ? RateLimitPartition.GetNoLimiter("") :
+            RateLimitPartition.GetFixedWindowLimiter("route " + Forms.KindOf(c.Request.Path),
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
+});
+// The client IP behind Nuxt (PM decision, R-B4): X-Forwarded-For only (no proto/host), one hop, and only from a peer that
+// is loopback (dev: Nuxt on the same machine) or in a private range (the compose network; api publishes no host port, so
+// only web reaches it). Nuxt overwrites the header with its own socket peer's IP. Any other peer, or a request without the
+// header, keeps the socket IP. Runs first in the pipeline (before UseUmbraco), so the limiter sees the forwarded address.
+// ponytail: trusts any private-range peer, not just the web container; fine while api has no published port. When Caddy
+// fronts web, Nuxt forwards Caddy's client IP (Caddy sets X-Forwarded-For, Nuxt passes its peer = Caddy on) — then either
+// let Nuxt forward the header it got from Caddy and set ForwardLimit 2 with Caddy as a known proxy, or pin KnownProxies to
+// the web container's address.
+builder.Services.Configure<ForwardedHeadersOptions>(o =>
+{
+    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
+    o.ForwardLimit = 1;
+    o.KnownProxies.Clear();
+    o.KnownIPNetworks.Clear();
+    o.KnownProxies.Add(IPAddress.Loopback);
+    o.KnownProxies.Add(IPAddress.IPv6Loopback);
+    foreach (var network in new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16" }) o.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(network));
+});
 
 // Vendon Cloud API (docs/PLAN.md §3, §4.2). The key is the trust boundary (CLAUDE.md §5.2): it lives only in this
 // header, is never logged, never put in a URL, never returned. Empty or unset = not configured → the route answers 503
@@ -84,14 +148,17 @@ var app = builder.Build();
 // Unattended install, then uSync's startup import (doc types and data types; it runs inside the boot, BackgroundStartup
 // is off), then the one-time content seed. Hosted services — the poller — start only with app.RunAsync(), after the seed.
 await app.BootUmbracoAsync();
+await Mail.MigrateAsync(app.Services);   // §5.4 OutboundMail table, once per database (Umbraco migration plan)
 Seeder.Run(app.Services);
 
+app.UseForwardedHeaders();   // before Umbraco and the rate limiter: RemoteIpAddress = the forwarded client IP (options above)
 app.UseUmbraco()
     .WithMiddleware(u =>
     {
         u.UseBackOffice();
         u.UseWebsite();
         u.AppBuilder.UseOutputCache();   // after routing, so CacheOutput() on /api/locations applies
+        u.AppBuilder.UseRateLimiter();   // K8: the global limiter above, form POSTs only
     })
     .WithEndpoints(u =>
     {
@@ -184,7 +251,7 @@ void MapApi(IEndpointRouteBuilder api)
                     .Where(s => s.Category.Searchable && (s.Item.ProductKey.Contains(query, StringComparison.Ordinal)
                         || Vendon.Fold(s.Name).Contains(query, StringComparison.Ordinal)))
                     .OrderBy(s => SearchRank(Availability(s, stale))).ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase).Take(5)
-                    .Select(s => new SearchProductDto(s.Name, s.Category.ShowPrice ? s.Item.PriceCents : null, Availability(s, stale), Image(s)))
+                    .Select(s => new SearchProductDto(s.Name, s.Category.Key, s.Category.ShowPrice ? s.Item.PriceCents : null, Availability(s, stale), Image(s)))
                     .ToList());
             })
             .Where(h => h.Products.Count > 0)
@@ -192,6 +259,79 @@ void MapApi(IEndpointRouteBuilder api)
             .ToList();
         return Results.Ok(hits);
     }).AddEndpointFilter(NoStore);
+
+    // §5.4 forms (Pflichtenheft K1–K10). The token is the K8 spam check: a signed issue time, valid 3 s … 24 h after issue.
+    api.MapGet("/api/forms/token", (FormTokens tokens) => Results.Ok(new FormTokenDto(tokens.Issue()))).AddEndpointFilter(NoStore);
+
+    // K3 select lists: every location and machine, unpublished included (a hidden machine can still be reported); 60 s cache.
+    api.MapGet("/api/forms/fault-locations", (FaultSites faults) => Results.Ok(faults.Get()));
+
+    api.MapPost("/api/forms/{kind}", SubmitForm);
+
+    // NF10 like /health/vendon: one word, nothing else. A database error counts as unhealthy.
+    api.MapGet("/health/mail", (MailQueue queue, ILoggerFactory logs) =>
+    {
+        bool healthy;
+        try { healthy = queue.Healthy(); }
+        catch (Exception e) { logs.CreateLogger("SmokeMkk.Cms.Forms").LogWarning("Mail health check failed: {Error}.", e.GetType().Name); healthy = false; }
+        return healthy ? Results.Text("healthy") : Results.Text("unhealthy", statusCode: StatusCodes.Status503ServiceUnavailable);
+    });
+}
+
+// POST /api/forms/{kind}, docs/PLAN.md §5.4. Order: 404 unknown kind → 415 not JSON → 413 over 32 KB (K9) → 400 unreadable
+// JSON → 400 honeypot or token (no field errors, so a bot learns nothing about the fields) → 400 field errors → 204 once the
+// notification and the K7 confirmation are in OutboundMail (one transaction). The 429 comes from the rate limiter before all
+// of this. Field error values are codes the frontend maps to §6 form.error.*: required · email · contact · tooLong · amount ·
+// invalid (a choice, location, machine, job or date the server does not know). The log names the kind and row ids only.
+static async Task<IResult> SubmitForm(string kind, HttpContext http, FormTokens tokens, FaultSites faults, PublishedSite site,
+    MailQueue queue, ILoggerFactory logs)
+{
+    const int maxBody = 32 * 1024;
+    if (!Forms.Kinds.Contains(kind)) return Results.Problem(statusCode: StatusCodes.Status404NotFound);
+    if (!http.Request.HasJsonContentType()) return Results.Problem(statusCode: StatusCodes.Status415UnsupportedMediaType);
+    if (http.Request.ContentLength > maxBody) return Results.Problem(statusCode: StatusCodes.Status413PayloadTooLarge);
+    if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = maxBody;   // chunked bodies
+    JsonElement body;
+    try { body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body, cancellationToken: http.RequestAborted); }
+    catch (BadHttpRequestException e) when (e.StatusCode == StatusCodes.Status413PayloadTooLarge)
+    { return Results.Problem(statusCode: StatusCodes.Status413PayloadTooLarge); }
+    catch (JsonException) { return Results.Problem(statusCode: StatusCodes.Status400BadRequest); }
+    if (body.ValueKind != JsonValueKind.Object) return Results.Problem(statusCode: StatusCodes.Status400BadRequest);
+
+    var honeypot = body.TryGetProperty("website", out var w) ? w : default;
+    var token = body.TryGetProperty("token", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+    if (honeypot.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) && !(honeypot.ValueKind == JsonValueKind.String && honeypot.GetString() == "")
+        || !tokens.Valid(token))
+        return Results.Problem(statusCode: StatusCodes.Status400BadRequest);
+
+    var fields = new FormFields(body);
+    var form = kind switch
+    {
+        "partner" => Forms.Partner(fields),
+        "wholesale" => Forms.Wholesale(fields),
+        "contact" => Forms.Contact(fields, faults),
+        _ => Forms.Application(fields, site),
+    };
+    if (fields.Errors.Count > 0) return Results.ValidationProblem(fields.Errors);
+
+    // Notification to settings.contactEmail (the §5.1 seed address when the field is empty or not an address); Reply-To and
+    // the confirmation only with an address that passed Mail.ValidAddress (FormFields.Email).
+    var now = DateTime.UtcNow;
+    var to = site.SettingsText("contactEmail") is { } c && Mail.ValidAddress(c) ? c : Forms.FallbackTo;
+    var hasEmail = form.Email.Length > 0;
+    List<OutboundMailRow> rows =
+    [
+        new() { Kind = "notification", FormKind = kind, To = to, ReplyTo = hasEmail ? form.Email : null,
+            Subject = Mail.Subject($"{form.Topic} – {form.Who}"), Body = Forms.Body(form.Lines), NextAttemptAt = now, CreatedAt = now },
+    ];
+    if (hasEmail)
+        rows.Add(new() { Kind = "confirmation", FormKind = kind, To = form.Email, Subject = Mail.Subject(Forms.ConfirmSubject),
+            Body = $"{site.SettingsText(Forms.ConfirmAlias[kind]) ?? Forms.ConfirmSeed}\n\nAnliegen: {form.Topic}\n"
+                + $"Eingang: {TimeZoneInfo.ConvertTimeFromUtc(now, Forms.Berlin).ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture)}",
+            NextAttemptAt = now, CreatedAt = now });
+    queue.Enqueue(rows);
+    logs.CreateLogger("SmokeMkk.Cms.Forms").LogInformation("Form {Kind} queued as mail {Ids}.", kind, string.Join(",", rows.Select(r => r.Id)));
+    return Results.NoContent();
 }
 
 // Pflichtenheft B2: inventory and search answers are never stored by a browser or proxy, error answers included.
@@ -246,8 +386,218 @@ record CategoryInfoDto(Category Key, string Name);   // name = the category node
 record InventoryItemDto(string ProductKey, string Name, Category Category, Availability? Availability, int? PriceCents, List<int> Selections,
     string? ImageUrl);   // B12: never a count
 record InventoryDto(int MachineId, DateTime? UpdatedAt, List<InventoryItemDto> Items, List<CategoryInfoDto> Categories);
-record SearchProductDto(string Name, int? PriceCents, Availability? Availability, string? ImageUrl);
+record SearchProductDto(string Name, Category Category, int? PriceCents, Availability? Availability, string? ImageUrl);
 record SearchHitDto(int MachineId, List<SearchProductDto> Products);   // B10: a machine whose current stock matches a product search
+// §5.4 (R-B4).
+record FormTokenDto(string Token);
+record FaultLocationDto(int Id, string Name, List<FaultMachineDto> Machines);
+record FaultMachineDto(int Number, string Label);
+
+// §5.4 form bodies → mail: per-kind field rules (max lengths and required fields as in §5.4) and the German labels of §6
+// "New for R4", which are also the `Feld:` labels in the notification. Choices are stored as the wire value and mailed as
+// their German label.
+record FormMail(string Topic, string Who, List<(string Label, string Value)> Lines, string Email);
+
+static class Forms
+{
+    public static readonly HashSet<string> Kinds = new(["partner", "wholesale", "contact", "application"], StringComparer.Ordinal);
+    public static string KindOf(PathString path) =>
+        path.Value?.Split('/', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(2) is { } k && Kinds.Contains(k) ? k : "other";
+
+    public const string FallbackTo = "info@smokemkk.de";
+    public const string ConfirmSubject = "Deine Anfrage bei Smoke MKK";   // §6 form.confirm.subject
+    // §6 *seed* form.confirm.*: the same text for all four; also used when an editor empties the settings field.
+    public const string ConfirmSeed = "Hallo, danke für deine Nachricht an Smoke MKK. Wir haben sie erhalten und melden uns so schnell wie möglich. Bitte antworte nicht auf diese E-Mail. Viele Grüße, dein Smoke-MKK-Team";
+    public static readonly Dictionary<string, string> ConfirmAlias = new()
+    {
+        ["partner"] = "confirmPartner", ["wholesale"] = "confirmWholesale", ["contact"] = "confirmContact", ["application"] = "confirmApplication",
+    };
+    public static readonly TimeZoneInfo Berlin = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
+
+    static readonly Dictionary<string, string> SiteTypes = new()
+    {
+        ["petrol"] = "Tankstelle", ["kiosk"] = "Kiosk / Einzelhandel", ["gastro"] = "Gastronomie", ["leisure"] = "Freizeit / Sport",
+        ["office"] = "Gewerbe / Büro", ["other"] = "Sonstiges",
+    };
+    static readonly Dictionary<string, string> CustomerTypes = new() { ["business"] = "gewerblich", ["private"] = "privat" };
+    static readonly Dictionary<string, string> Topics = new() { ["general"] = "Allgemeine Frage", ["fault"] = "Störung am Automaten", ["other"] = "Sonstiges" };
+    // §6 form.subject.* per contact topic.
+    static readonly Dictionary<string, string> ContactSubjects = new() { ["general"] = "Kontakt: Allgemeine Frage", ["fault"] = "Störungsmeldung", ["other"] = "Kontakt: Sonstiges" };
+
+    // K1
+    public static FormMail Partner(FormFields f)
+    {
+        var company = f.Text("company", 100, true);
+        var contactName = f.Text("contactName", 100, true);
+        var siteAddress = f.Text("siteAddress", 200, true);
+        var siteType = f.Choice("siteType", SiteTypes);
+        var siteTypeOther = f.Text("siteTypeOther", 100, siteType == "other");
+        var email = f.Email(true);
+        return new("Standortpartner", company,
+        [
+            ("Firma", company), ("Ansprechpartner", contactName), ("Adresse des möglichen Standorts", siteAddress),
+            ("Art des Standorts", SiteTypes.GetValueOrDefault(siteType, "")), ("Welche Art?", siteType == "other" ? siteTypeOther : ""),
+            ("E-Mail", email), ("Telefon", f.Text("phone", 100)), ("Nachricht", f.Text("message", 2000)),
+        ], email);
+    }
+
+    // K2. The subject names the company, or the address for a private customer (the form has no name field).
+    public static FormMail Wholesale(FormFields f)
+    {
+        var customerType = f.Choice("customerType", CustomerTypes);
+        var company = f.Text("company", 100, customerType == "business");
+        var products = f.Text("products", 2000, true);
+        var email = f.Email(true);
+        return new("Großhandelsanfrage", company.Length > 0 ? company : email,
+        [
+            ("Kundentyp", CustomerTypes.GetValueOrDefault(customerType, "")), ("Firmenname", company), ("Produkte und Mengen", products),
+            ("E-Mail", email), ("Telefon", f.Text("phone", 100)), ("Nachricht", f.Text("message", 2000)),
+        ], email);
+    }
+
+    // K3. For a fault the location name and machine number come from the server's list (unpublished included), never the body.
+    public static FormMail Contact(FormFields f, FaultSites faults)
+    {
+        var topic = f.Choice("topic", Topics);
+        var name = f.Text("name", 100, true);
+        var email = f.Email(true);
+        List<(string, string)> lines = [("Anliegen", Topics.GetValueOrDefault(topic, "")), ("Name", name), ("E-Mail", email), ("Telefon", f.Text("phone", 100))];
+        var message = f.Text("message", 2000, true);
+        if (topic == "fault")
+        {
+            var locationId = f.Number("locationId");
+            var number = f.Number("machineNumber");
+            var location = locationId is { } id ? faults.Get().FirstOrDefault(l => l.Id == id) : null;
+            if (locationId is not null && location is null) f.Fail("locationId", "invalid");
+            var machine = number is { } n ? location?.Machines.FirstOrDefault(m => m.Number == n) : null;
+            if (location is not null && number is not null && machine is null) f.Fail("machineNumber", "invalid");
+            var occurredText = f.Text("occurredAt", 19, true);
+            var occurred = DateTime.TryParseExact(occurredText, ["yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss"], CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var at) ? at.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture) : "";
+            if (occurredText.Length > 0 && occurred.Length == 0) f.Fail("occurredAt", "invalid");
+            var amount = f.Text("amountEuro", 10);
+            if (amount.Length > 0 && !Regex.IsMatch(amount, @"^\d+([.,]\d{1,2})?$")) f.Fail("amountEuro", "amount");
+            lines.AddRange([("Standort", location?.Name ?? ""), ("Automat", machine is null ? "" : $"Automat {machine.Number}" + (machine.Label.Length > 0 ? $" {machine.Label}" : "")),
+                ("Wann ist es passiert?", occurred), ("Betrag in Euro", amount)]);
+        }
+        lines.Add((topic == "fault" ? "Was ist passiert?" : "Nachricht", message));
+        return new(ContactSubjects.GetValueOrDefault(topic, ""), name, lines, email);
+    }
+
+    // K4. At least one of email / phone (error `contact` on `email`); the job title comes from the published, active job.
+    public static FormMail Application(FormFields f, PublishedSite site)
+    {
+        var name = f.Text("name", 100, true);
+        var email = f.Email(false);
+        var phone = f.Text("phone", 100);
+        if (email.Length == 0 && phone.Length == 0 && !f.Errors.ContainsKey("email") && !f.Errors.ContainsKey("phone")) f.Fail("email", "contact");
+        var jobId = f.Text("jobId", 64, true);
+        var title = Guid.TryParse(jobId, out var key) ? site.Job(key) : null;
+        if (jobId.Length > 0 && title is null) f.Fail("jobId", "invalid");
+        return new($"Bewerbung: {title}", name,
+            [("Name", name), ("E-Mail", email), ("Telefon", phone), ("Stelle", title ?? ""), ("Nachricht", f.Text("message", 2000))], email);
+    }
+
+    // `Feld: Wert` per filled field; continuation lines of a multi-line value indented by two spaces.
+    public static string Body(IEnumerable<(string Label, string Value)> lines) => string.Join("\n", lines.Where(l => l.Value.Length > 0)
+        .Select(l => $"{l.Label}: {string.Join("\n  ", l.Value.ReplaceLineEndings("\n").Split('\n'))}"));
+}
+
+// Reads one JSON body field by field: trims, enforces required and max length, records the first error per camelCase field.
+// A field of the wrong JSON type (a number where text belongs, …) is `invalid`; absent, null and "" are all "not given".
+class FormFields(JsonElement body)
+{
+    public Dictionary<string, string[]> Errors { get; } = new(StringComparer.Ordinal);
+    public void Fail(string field, string code) => Errors.TryAdd(field, [code]);
+
+    public string Text(string field, int max, bool required = false)
+    {
+        var value = "";
+        if (body.TryGetProperty(field, out var e) && e.ValueKind != JsonValueKind.Null)
+        {
+            if (e.ValueKind != JsonValueKind.String) { Fail(field, "invalid"); return ""; }
+            value = e.GetString()!.Trim();
+        }
+        if (value.Length == 0 && required) Fail(field, "required");
+        else if (value.Length > max) Fail(field, "tooLong");
+        return value;
+    }
+
+    // "" unless the address passed Mail.ValidAddress, so nothing unchecked reaches Reply-To or a confirmation's To.
+    public string Email(bool required)
+    {
+        var value = Text("email", 254, required);
+        if (value.Length > 0 && !Errors.ContainsKey("email") && !Mail.ValidAddress(value)) Fail("email", "email");
+        return Errors.ContainsKey("email") ? "" : value;
+    }
+
+    public string Choice(string field, IReadOnlyDictionary<string, string> options)
+    {
+        var value = Text(field, 50, true);
+        if (value.Length > 0 && !options.ContainsKey(value)) Fail(field, "invalid");
+        return Errors.ContainsKey(field) ? "" : value;
+    }
+
+    public int? Number(string field)
+    {
+        if (!body.TryGetProperty(field, out var e) || e.ValueKind == JsonValueKind.Null) { Fail(field, "required"); return null; }
+        if (e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var n)) return n;
+        Fail(field, "invalid");
+        return null;
+    }
+}
+
+// K8 token: ASP.NET Data Protection's time-limited protector over the issue time (PM decision §5.4: no extra secret). Valid 3 s
+// … 24 h after issue; it is not single-use (the rate limit bounds reuse). Keys are Data Protection's own, so a restart of a
+// container without persisted keys invalidates open forms (accepted in §5.4).
+class FormTokens(IDataProtectionProvider protection)
+{
+    readonly ITimeLimitedDataProtector protector = protection.CreateProtector("SmokeMkk.Forms.Token.v1").ToTimeLimitedDataProtector();
+
+    public string Issue() => protector.Protect(DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture), TimeSpan.FromHours(24));
+
+    public bool Valid(string? token)
+    {
+        if (string.IsNullOrEmpty(token) || token.Length > 1024) return false;
+        try
+        {
+            var issued = new DateTime(long.Parse(protector.Unprotect(token, out _), CultureInfo.InvariantCulture), DateTimeKind.Utc);
+            var age = DateTime.UtcNow - issued;
+            return age >= TimeSpan.FromSeconds(3) && age <= TimeSpan.FromHours(24);
+        }
+        catch (Exception e) when (e is CryptographicException or FormatException or OverflowException or ArgumentOutOfRangeException) { return false; }
+    }
+}
+
+// K3 select lists from the content service, so unpublished locations and machines are included (trashed ones are not); the
+// draft name and values count. Cached 60 s in memory; the POST validates a fault report against the same list.
+class FaultSites(IContentService content, IContentTypeService types, Umbraco.Cms.Core.Scoping.ICoreScopeProvider scopes)
+{
+    record Snapshot(DateTime At, List<FaultLocationDto> Locations);
+    volatile Snapshot? cached;
+
+    public List<FaultLocationDto> Get()
+    {
+        if (cached is { } c && c.At > DateTime.UtcNow.AddSeconds(-60)) return c.Locations;
+        var machines = All("machine").ToLookup(m => m.ParentId);
+        var list = All("location").OrderBy(l => l.Name, PublishedSite.German)
+            .Select(l => new FaultLocationDto(l.Id, l.Name ?? "", machines[l.Id]
+                .Select(m => new FaultMachineDto(m.GetValue<int>("number"), (m.GetValue<string>("label") ?? "").Trim()))
+                .Where(m => m.Number > 0).OrderBy(m => m.Number).ToList()))
+            .ToList();
+        cached = new(DateTime.UtcNow, list);
+        return list;
+    }
+
+    List<Umbraco.Cms.Core.Models.IContent> All(string alias)
+    {
+        var result = new List<Umbraco.Cms.Core.Models.IContent>();
+        if (types.Get(alias) is not { } type) return result;
+        for (long page = 0, total = 1; page * 500 < total; page++)
+            result.AddRange(content.GetPagedOfType(type.Id, page, 500, out total, scopes.CreateQuery<Umbraco.Cms.Core.Models.IContent>()).Where(n => !n.Trashed));
+        return result;
+    }
+}
 
 // docs/PLAN.md §5.1 read side: the published tree locationList → location → machine and the settings node, walked from the
 // roots so only nodes whose whole path is published count ("published = public"). Used by the §5 routes and the poller.
@@ -310,6 +660,11 @@ class PublishedSite(IDocumentNavigationQueryService nav, IPublishedContentCache 
     IPublishedContent? Settings() => Roots("settings").FirstOrDefault();
     public int LowPercent() => Vendon.LowPercent(Settings() is { } s ? Value<int?>(s, "stockLowPercent") : null);
     public int StaleMinutes() => Vendon.StaleMinutes(Settings() is { } s ? Value<int?>(s, "staleMinutes") : null);
+    public string? SettingsText(string alias) => Settings() is { } s ? Text(s, alias) : null;   // §5.4 contactEmail, confirm*
+
+    // §5.4 K4: the title (node name) of a published job under a published jobList whose `active` is on; null otherwise.
+    public string? Job(Guid key) =>
+        Roots("jobList").SelectMany(l => Children(l, "job")).FirstOrDefault(j => j.Key == key && Value<bool>(j, "active"))?.Name;
 
     public static T? Value<T>(IPublishedContent node, string alias) => node.GetProperty(alias)?.GetValue() is T v ? v : default;
     // Empty text = null (§5.1: empty googleMapsUrl / pictureUrl are null in §5).

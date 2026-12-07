@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Models;
@@ -31,7 +32,65 @@ public static class Seeder
         var types = services.GetRequiredService<IContentTypeService>();
         Site(content, types, services.GetRequiredService<IJsonSerializer>(), log);
         Catalog(content, types, log);
+        Forms(content, types, log);
     }
+
+    // docs/PLAN.md §5.4 (R-B4), three separate one-time seeds, each with its own guard, so they run once on an existing
+    // database too: the four form pages under home (guard: no formPage exists), the jobList container (guard: no jobList
+    // exists; no seed job), and the four confirmation texts on settings (each written only while empty). Node names give the
+    // routes /standortpartner/, /grosshandel/ (ß → ss), /kontakt/, /karriere/; the heading carries the §6 page.* title.
+    static void Forms(IContentService content, IContentTypeService types, ILogger log)
+    {
+        string[] aliases = ["formPage", "jobList", "job", "home", "settings"];
+        var missing = aliases.Where(a => types.Get(a) is null).ToList();
+        if (missing.Count > 0)
+        {
+            log.LogWarning("Forms seed skipped: document types missing ({Missing}); is the uSync import done?", string.Join(", ", missing));
+            return;
+        }
+        var created = 0;
+        var roots = content.GetRootContent().ToList();
+        if (content.Count("formPage") == 0 && roots.FirstOrDefault(c => c.ContentType.Alias == "home") is { } home)
+            foreach (var (name, kind, heading, intro) in FormPages)
+            {
+                Create(content, name, "formPage", home, n =>
+                {
+                    n.SetValue("heading", heading);
+                    n.SetValue("intro", $"<p>{intro}</p>");
+                    n.SetValue("formKind", JsonSerializer.Serialize(new[] { kind }));   // dropdown: a JSON array, as the backoffice stores it
+                });
+                created++;
+            }
+        if (content.Count("jobList") == 0) { Create(content, "Stellen", "jobList", null, _ => { }); created++; }
+
+        var filled = 0;
+        if (roots.FirstOrDefault(c => c.ContentType.Alias == "settings") is { } settings)
+        {
+            var republish = settings.Published && !settings.Edited;   // read before SetValue: an editor's pending draft stays a draft
+            foreach (var alias in new[] { "confirmPartner", "confirmWholesale", "confirmContact", "confirmApplication" })
+                if (string.IsNullOrWhiteSpace(settings.GetValue<string>(alias))) { settings.SetValue(alias, global::Forms.ConfirmSeed); filled++; }
+            if (filled > 0)
+            {
+                content.Save(settings, SuperUser);
+                if (republish) content.Publish(settings, ["*"], SuperUser);
+            }
+        }
+        if (created + filled > 0) log.LogInformation("Forms seed: {Created} nodes created, {Filled} confirmation texts written.", created, filled);
+        else log.LogInformation("Forms seed skipped: form pages, jobList and confirmation texts exist.");
+    }
+
+    // §6 "New for R4" *seed* page.*: node name (→ route), form kind, heading, intro.
+    static readonly (string Name, string Kind, string Heading, string Intro)[] FormPages =
+    [
+        ("Standortpartner", "partner", "Standortpartner werden",
+            "Du hast eine Fläche mit Laufkundschaft – eine Tankstelle, einen Kiosk, ein Sportgelände oder einen Betrieb mit Schichtarbeit? Wir stellen einen Automaten auf, befüllen und warten ihn. Du stellst Platz und Strom. Schreib uns, wo, und wir melden uns."),
+        ("Großhandel", "wholesale", "Großhandel & Mengenanfragen",
+            "Du brauchst größere Mengen für deinen Laden, deinen Verein oder eine Veranstaltung? Sag uns, was und wie viel – wir machen dir ein Angebot."),
+        ("Kontakt", "contact", "Kontakt",
+            "Frage, Lob oder ein Automat, der nicht so will wie du? Schreib uns. Bei einer Störung hilft uns der genaue Standort und Automat."),
+        ("Karriere", "application", "Karriere",
+            "Wir sind ein kleines Team aus dem Main-Kinzig-Kreis und suchen Leute, die mit anpacken."),
+    ];
 
     static IContent Create(IContentService content, string name, string alias, IContent? parent, Action<IContent> fill)
     {
