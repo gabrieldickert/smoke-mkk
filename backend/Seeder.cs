@@ -13,6 +13,8 @@ namespace SmokeMkk.Cms;
 // and locationList → location → machine tree from §3 and the §6 / §6.1 texts — only when no `location` exists, so editors'
 // changes survive every restart. Runs after uSync's startup import; missing doc types → Warning and skip (the next start
 // retries). Each root is created only when no node of its type exists, so a second run never adds a second tree.
+// §5.3 (R-B3): the catalog containers and the six categories are a second, separate seed guarded by "no categoryList exists",
+// so it runs once on an existing database too.
 public static class Seeder
 {
     const int SuperUser = -1;   // Umbraco's super user (Constants.Security.SuperUserId, obsolete as a name but the int APIs still take it)
@@ -27,8 +29,54 @@ public static class Seeder
         }
         var content = services.GetRequiredService<IContentService>();
         var types = services.GetRequiredService<IContentTypeService>();
-        var json = services.GetRequiredService<IJsonSerializer>();
+        Site(content, types, services.GetRequiredService<IJsonSerializer>(), log);
+        Catalog(content, types, log);
+    }
 
+    static IContent Create(IContentService content, string name, string alias, IContent? parent, Action<IContent> fill)
+    {
+        var node = parent is null ? content.Create(name, Constants.System.Root, alias, SuperUser) : content.Create(name, parent, alias, SuperUser);
+        fill(node);
+        content.Save(node, SuperUser);
+        var result = content.Publish(node, ["*"], SuperUser);
+        if (!result.Success) throw new InvalidOperationException($"Seeder: publishing '{name}' failed: {result.Result}.");
+        return node;
+    }
+
+    // docs/PLAN.md §5.3: categoryList with the six categories in category order (node name = display name, categoryKey = the
+    // key) and the L5 seed — every switch of Vape, Tobacco and Accessory off, of Drink, Snack and Other on, until OMS hands over
+    // the approved matrix — plus the empty productList (the poller fills it) and bannerList. Guard: no categoryList exists.
+    static void Catalog(IContentService content, IContentTypeService types, ILogger log)
+    {
+        string[] aliases = ["categoryList", "category", "productList", "product", "bannerList", "banner"];
+        var missing = aliases.Where(a => types.Get(a) is null).ToList();
+        if (missing.Count > 0)
+        {
+            log.LogWarning("Catalog seed skipped: document types missing ({Missing}); is the uSync import done?", string.Join(", ", missing));
+            return;
+        }
+        if (content.Count("categoryList") > 0)
+        {
+            log.LogInformation("Catalog seed skipped: categories exist.");
+            return;
+        }
+        string[] switches = ["showProducts", "showImage", "showPrice", "showAvailability", "searchable", "showFilter", "showSelection",
+            "showInBanner", "allowWish", "inMetadata"];
+        var list = Create(content, "Kategorien", "categoryList", null, _ => { });
+        foreach (var (key, name) in Vendon.CategoryNames)
+            Create(content, name, "category", list, n =>
+            {
+                n.SetValue("categoryKey", key.ToString());
+                foreach (var s in switches) n.SetValue(s, key is Category.Drink or Category.Snack or Category.Other);
+            });
+        var created = 1 + Vendon.CategoryNames.Length;
+        if (content.Count("productList") == 0) { Create(content, "Produkte", "productList", null, _ => { }); created++; }
+        if (content.Count("bannerList") == 0) { Create(content, "Aktionsbanner", "bannerList", null, _ => { }); created++; }
+        log.LogInformation("Catalog seed created {Created} nodes: categoryList, {Categories} categories, productList, bannerList.", created, Vendon.CategoryNames.Length);
+    }
+
+    static void Site(IContentService content, IContentTypeService types, IJsonSerializer json, ILogger log)
+    {
         string[] aliases = ["settings", "home", "legalPage", "locationList", "location", "machine", "machineSlide"];
         var missing = aliases.Where(a => types.Get(a) is null).ToList();
         if (missing.Count > 0)
@@ -46,13 +94,8 @@ public static class Seeder
         var created = 0;
         IContent Create(string name, string alias, IContent? parent, Action<IContent> fill)
         {
-            var node = parent is null ? content.Create(name, Constants.System.Root, alias, SuperUser) : content.Create(name, parent, alias, SuperUser);
-            fill(node);
-            content.Save(node, SuperUser);
-            var result = content.Publish(node, ["*"], SuperUser);
-            if (!result.Success) throw new InvalidOperationException($"Seeder: publishing '{name}' failed: {result.Result}.");
             created++;
-            return node;
+            return Seeder.Create(content, name, alias, parent, fill);
         }
 
         // Root order is sort order: home first, so it owns the site's "/" (Delivery API content/item/).

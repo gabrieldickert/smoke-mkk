@@ -69,13 +69,15 @@ builder.Services.AddHttpClient("vendon", c =>
     })
     .RedactLoggedHeaders(["Authorization"]);   // the factory's handler logs headers at Trace; never the key, even then
 
-// The poller's dictionary (docs/PLAN.md §4.2 "Vendon poll"): machine number → the last list fetched from Vendon.
-var stock = new ConcurrentDictionary<int, InventoryDto>();
+// The poller's dictionary (docs/PLAN.md §4.2 "Vendon poll"): machine number → the last list fetched from Vendon, still in
+// Vendon's terms; the routes below project it per request (§5.3 visibility, L5 switches, editor fields).
+var stock = new ConcurrentDictionary<int, MachineStock>();
 builder.Services.AddSingleton(stock);
+builder.Services.AddSingleton<ProductNodes>();
 if (vendonConfigured)
     builder.Services.AddHostedService(sp => new VendonPoller(sp.GetRequiredService<PublishedSite>(),
         sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ILogger<VendonPoller>>(),
-        TimeSpan.FromSeconds(pollSeconds), stock));
+        TimeSpan.FromSeconds(pollSeconds), stock, sp.GetRequiredService<ProductNodes>()));
 
 var app = builder.Build();
 
@@ -133,56 +135,103 @@ void MapApi(IEndpointRouteBuilder api)
                 .ToList())
         .CacheOutput(p => p.Expire(TimeSpan.FromSeconds(60)));
 
-    // Live stock from the poller's dictionary (docs/PLAN.md §4.2 "Vendon poll", §5). Order: 404 machine not published →
-    // 503 key not configured → 503 nothing fetched yet for this machine → 200. No output cache: the dictionary is the cache.
-    // B13 "Stale stock": a list older than settings.staleMinutes goes out with every availability Unknown (names and prices
-    // stay); decided per request from the clock, the dictionary is never changed. A null updatedAt (empty list) is never stale.
+    // Live stock from the poller's dictionary (docs/PLAN.md §4.2 "Vendon poll", §5, §5.3). Order: 404 machine not published →
+    // 503 key not configured → 503 nothing fetched yet for this machine → 200. No output cache: the dictionary is the cache,
+    // and every answer (errors too) says Cache-Control: no-store (Pflichtenheft B2).
+    // §5.3: only the rows the visibility rule lets through, with the editor's name and category, the L5 nulls and the
+    // product image; sorted by the category nodes' order, then name; chips = the present categories whose showFilter is on.
+    // B13 "Stale stock": a list older than settings.staleMinutes goes out with every shown availability Unknown.
     api.MapGet("/api/machines/{id:int}/inventory", (int id, PublishedSite site) =>
     {
-        if (!site.Machines().Any(m => m.Number == id))
+        var machine = site.Machines().FirstOrDefault(m => m.Number == id);
+        if (machine is null)
             return Results.Problem(statusCode: StatusCodes.Status404NotFound);
         if (!vendonConfigured)
             return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Live stock is not configured.");
         if (!stock.TryGetValue(id, out var entry))
             return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Stock not loaded yet.");
-        return Results.Ok(Stale(entry, site.StaleMinutes()) ? Unknown(entry) : entry);
-    });
+        var stale = Stale(entry, site.StaleMinutes());
+        var shown = Shown(entry, machine, site.Catalog()).ToList();
+        return Results.Ok(new InventoryDto(id, entry.UpdatedAt,
+            shown.OrderBy(s => s.Category.Order).ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(s => new InventoryItemDto(s.Item.ProductKey, s.Name, s.Category.Key, Availability(s, stale),
+                    s.Category.ShowPrice ? s.Item.PriceCents : null, s.Category.ShowSelection ? s.Item.Selections : [], Image(s)))
+                .ToList(),
+            shown.Select(s => s.Category).Where(c => c.ShowFilter).DistinctBy(c => c.Key).OrderBy(c => c.Order)
+                .Select(c => new CategoryInfoDto(c.Key, c.Name)).ToList()));
+    }).AddEndpointFilter(NoStore);
 
-    // Product search over the poller's dictionary (docs/PLAN.md §4.2 "Product search", §5.2 B10). No Vendon call, no cache.
-    // Only machines published right now: the dictionary keeps an entry of a machine unpublished after it was polled.
-    // Every match counts, sold-out included; a stale list answers Unknown like the inventory route. Per machine at most 5
-    // products, best availability first (Available, Low, Unknown, SoldOut), then name; machines by number — the frontend
-    // ranks machines with an available match first. productKey is the folded name, so the query is matched against it.
-    // ponytail: linear scan over ≈ 39 × 60 strings per request, fine for a decade.
+    // Product search over the poller's dictionary (docs/PLAN.md §4.2 "Product search", §5.2 B10, §5.3). No Vendon call, no
+    // cache, Cache-Control: no-store. Only machines published right now (the dictionary keeps an entry of a machine
+    // unpublished after it was polled), only rows the visibility rule shows on that machine, and only categories whose
+    // `searchable` is on — hidden products are never found. The query matches the productKey (folded Vendon name) or the
+    // folded display name. Sold-out included; per machine at most 5, best availability first (Available, Low, Unknown or
+    // L5-null, SoldOut), then name; machines by number — the frontend ranks machines with an available match first.
+    // ponytail: linear scan over ≈ 39 × 60 rows per request, fine for a decade.
     api.MapGet("/api/search", (string? q, PublishedSite site) =>
     {
         var query = Vendon.Fold(q ?? "");
         if (query.Length is < 2 or > 60) return Results.Ok(new List<SearchHitDto>());
-        var published = site.Machines().Select(m => m.Number).ToHashSet();
         var staleMinutes = site.StaleMinutes();
-        var hits = stock.Values
-            .Where(inv => published.Contains(inv.MachineId))
-            .Select(inv => Stale(inv, staleMinutes) ? Unknown(inv) : inv)
-            .Select(inv => new SearchHitDto(inv.MachineId,
-                inv.Items.Where(i => i.ProductKey.Contains(query, StringComparison.Ordinal))
-                    .OrderBy(i => SearchRank(i.Availability)).ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase).Take(5)
-                    .Select(i => new SearchProductDto(i.Name, i.PriceCents, i.Availability)).ToList()))
+        var catalog = site.Catalog();
+        var hits = site.Machines().DistinctBy(m => m.Number)
+            .Select(m => (Machine: m, Entry: stock.GetValueOrDefault(m.Number)))
+            .Where(x => x.Entry is not null)
+            .Select(x =>
+            {
+                var stale = Stale(x.Entry!, staleMinutes);
+                return new SearchHitDto(x.Machine.Number, Shown(x.Entry!, x.Machine, catalog)
+                    .Where(s => s.Category.Searchable && (s.Item.ProductKey.Contains(query, StringComparison.Ordinal)
+                        || Vendon.Fold(s.Name).Contains(query, StringComparison.Ordinal)))
+                    .OrderBy(s => SearchRank(Availability(s, stale))).ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase).Take(5)
+                    .Select(s => new SearchProductDto(s.Name, s.Category.ShowPrice ? s.Item.PriceCents : null, Availability(s, stale), Image(s)))
+                    .ToList());
+            })
             .Where(h => h.Products.Count > 0)
             .OrderBy(h => h.MachineId)
             .ToList();
         return Results.Ok(hits);
-    });
+    }).AddEndpointFilter(NoStore);
 }
+
+// Pflichtenheft B2: inventory and search answers are never stored by a browser or proxy, error answers included.
+static async ValueTask<object?> NoStore(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+{
+    context.HttpContext.Response.Headers.CacheControl = "no-store";
+    return await next(context);
+}
+
+// docs/PLAN.md §5.3 "Visibility (B11 + L5)" for one machine: the product node (if any) supplies display name, editor category
+// and hiddenGlobally; without a node the row keeps its Vendon name and keyword category and is not hidden globally. A row
+// whose category has no published category node is absent: the L5 switches are unknown, and the legal gate fails closed.
+static IEnumerable<ShownRow> Shown(MachineStock entry, PublishedSite.MachineNode machine, PublishedSite.CatalogView catalog)
+{
+    var hideHere = PublishedSite.ProductKeys(machine.Node, "hideHere");
+    var showHere = PublishedSite.ProductKeys(machine.Node, "showHere");
+    foreach (var item in entry.Items)
+    {
+        var product = catalog.Products.GetValueOrDefault(item.ProductKey);
+        if (!catalog.Categories.TryGetValue(product?.Category ?? item.Category, out var category)) continue;
+        if (!Vendon.Visible(category.ShowProducts, hideHere.Contains(item.ProductKey), showHere.Contains(item.ProductKey),
+                product?.HiddenGlobally ?? false)) continue;
+        yield return new ShownRow(item, product, category, product?.DisplayName ?? item.Name);
+    }
+}
+// L5: null when the category hides the traffic light; B13: Unknown when the list is stale.
+static Availability? Availability(ShownRow s, bool stale) =>
+    !s.Category.ShowAvailability ? null : stale ? SmokeMkk.Cms.Availability.Unknown : s.Item.Availability;
+// B8 + L5: the product image as a signed 400×400 WebP crop; built here because it needs the request (never in the poller).
+static string? Image(ShownRow s) => s.Category.ShowImage && s.Product is { } p ? PublishedSite.Image(p.Node) : null;
 
 // B13 "Stale stock": a list older than settings.staleMinutes goes out with every availability Unknown (names and prices stay);
 // decided per request from the clock, the dictionary is never changed. A null updatedAt (empty list) is never stale.
-static bool Stale(InventoryDto entry, int staleMinutes) => entry.UpdatedAt < DateTime.UtcNow.AddMinutes(-staleMinutes);
-static InventoryDto Unknown(InventoryDto entry) =>
-    entry with { Items = entry.Items.Select(i => i with { Availability = Availability.Unknown }).ToList() };
-static int SearchRank(Availability a) => a switch
+static bool Stale(MachineStock entry, int staleMinutes) => entry.UpdatedAt < DateTime.UtcNow.AddMinutes(-staleMinutes);
+static int SearchRank(Availability? a) => a switch
 {
-    Availability.Available => 0, Availability.Low => 1, Availability.Unknown => 2, _ => 3,
+    SmokeMkk.Cms.Availability.Available => 0, SmokeMkk.Cms.Availability.Low => 1, SmokeMkk.Cms.Availability.SoldOut => 3, _ => 2,
 };
+
+record ShownRow(StockItem Item, PublishedSite.ProductNode? Product, PublishedSite.CategoryNode Category, string Name);
 
 // docs/PLAN.md §5 — wire names are camelCase (System.Text.Json web defaults), enums as strings.
 // §5.2 (R-B2): Location gains note / access / photoUrl, InventoryItem trades productId for productKey + selections, SearchHit
@@ -192,9 +241,12 @@ record LocationDto(int Id, string Slug, string Name, string Street, string Posta
 record AccessDto(AccessKind Kind, string? Text);   // ST8; null on the location when the editor chose no kind
 enum AccessKind { Always, OpeningHours, Other }
 record MachineDto(int Id, string Label, string? PictureUrl);   // the uploaded photo first, else the Vendon URL text field
-record InventoryItemDto(string ProductKey, string Name, Category Category, Availability Availability, int PriceCents, List<int> Selections);   // B12: never a count
-record InventoryDto(int MachineId, DateTime? UpdatedAt, List<InventoryItemDto> Items);
-record SearchProductDto(string Name, int PriceCents, Availability Availability);
+// §5.3 (R-B3): L5 nulls (availability, priceCents; selections []), imageUrl, the editor's name and category, chips.
+record CategoryInfoDto(Category Key, string Name);   // name = the category node's name (B9)
+record InventoryItemDto(string ProductKey, string Name, Category Category, Availability? Availability, int? PriceCents, List<int> Selections,
+    string? ImageUrl);   // B12: never a count
+record InventoryDto(int MachineId, DateTime? UpdatedAt, List<InventoryItemDto> Items, List<CategoryInfoDto> Categories);
+record SearchProductDto(string Name, int? PriceCents, Availability? Availability, string? ImageUrl);
 record SearchHitDto(int MachineId, List<SearchProductDto> Products);   // B10: a machine whose current stock matches a product search
 
 // docs/PLAN.md §5.1 read side: the published tree locationList → location → machine and the settings node, walked from the
@@ -219,6 +271,41 @@ class PublishedSite(IDocumentNavigationQueryService nav, IPublishedContentCache 
             Text(m, "label") ?? "", m));
 
     public IEnumerable<MachineNode> Machines() => Locations().SelectMany(Machines);
+
+    // §5.3 read side: the published category nodes (key → L5 switches, display name, position in the backoffice order) and
+    // the published product nodes (productKey → editor fields). Read per request from the published cache, no content service.
+    // ponytail: walks ≈ 6 + 500 cached nodes per inventory or search request; if that ever shows in the response times, cache
+    // the view and drop it on ContentCacheRefresherNotification.
+    public record CategoryNode(Category Key, string Name, int Order, bool ShowProducts, bool ShowImage, bool ShowPrice,
+        bool ShowAvailability, bool Searchable, bool ShowFilter, bool ShowSelection);
+    public record ProductNode(string? DisplayName, Category? Category, bool HiddenGlobally, IPublishedContent Node);
+    public record CatalogView(Dictionary<Category, CategoryNode> Categories, Dictionary<string, ProductNode> Products);
+
+    public CatalogView Catalog()
+    {
+        var categories = new Dictionary<Category, CategoryNode>();
+        var order = 0;
+        foreach (var c in Roots("categoryList").SelectMany(l => Children(l, "category")).OrderBy(c => c.SortOrder))
+            if (Vendon.ParseCategory(Text(c, "categoryKey")) is { } key)
+                categories.TryAdd(key, new CategoryNode(key, c.Name, order++, Value<bool>(c, "showProducts"), Value<bool>(c, "showImage"),
+                    Value<bool>(c, "showPrice"), Value<bool>(c, "showAvailability"), Value<bool>(c, "searchable"),
+                    Value<bool>(c, "showFilter"), Value<bool>(c, "showSelection")));
+        var products = new Dictionary<string, ProductNode>(StringComparer.Ordinal);
+        foreach (var p in Roots("productList").SelectMany(l => Children(l, "product")))
+            if (Text(p, "productKey") is { } key)
+                products.TryAdd(key, new ProductNode(Text(p, "displayName"), Vendon.ParseCategory(Text(p, "category")),
+                    Value<bool>(p, "hiddenGlobally"), p));
+        return new(categories, products);
+    }
+
+    // machine.hideHere / showHere (Multinode Treepicker limited to `product`): the productKeys of the picked published products.
+    public static HashSet<string> ProductKeys(IPublishedContent machine, string alias) =>
+        (Value<IEnumerable<IPublishedContent>>(machine, alias) ?? []).Select(p => Text(p, "productKey")).OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+
+    // §5.3 B8: product.image as a 400×400 WebP crop, signed like the §5.2 photos; needs the request's UmbracoContext.
+    public static string? Image(IPublishedContent product) =>
+        Value<MediaWithCrops>(product, "image")?.GetCropUrl(width: 400, height: 400, furtherOptions: "&format=webp") is { Length: > 0 } url ? url : null;
 
     IPublishedContent? Settings() => Roots("settings").FirstOrDefault();
     public int LowPercent() => Vendon.LowPercent(Settings() is { } s ? Value<int?>(s, "stockLowPercent") : null);
