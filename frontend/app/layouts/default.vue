@@ -1,0 +1,238 @@
+<script setup lang="ts">
+// The alpha's App.vue (docs/PLAN.md §4.3 "Rebuild"): skip link, header, <main>, footer, smoke,
+// age gate, consent banner. Instagram, contact address, footer claim, GA id and the age-gate switch
+// come from the `settings` node (§5.1); the rest of the copy from utils/strings.ts.
+import { useReducedMotion } from 'motion-v'
+import { onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { gaId, initAnalytics, openConsent } from '~/utils/analytics'
+import { strings as S } from '~/utils/strings'
+
+const route = useRoute()
+const reduceMotion = useReducedMotion()
+
+const { data: settings } = await useContent('settings')
+const instagram = computed(() => settings.value?.instagramUrl || null)
+const email = computed(() => settings.value?.contactEmail || null)
+const GA_ID = computed(() => gaId(settings.value?.gaMeasurementId))
+// Unknown settings (Umbraco unreachable) keep the 18+ question on: the safe default.
+const ageGate = computed(() => settings.value?.ageGateEnabled ?? true)
+
+// §6 footer.claim: `{year}` = the current year. The alpha kept "Smoke MKK -" together and the part
+// after the dash on one line; same here for the editor's text.
+const claim = computed(() => {
+  const text = (settings.value?.footerClaim ?? '').replace('{year}', String(new Date().getFullYear()))
+  const at = text.indexOf(' - ')
+  return at < 0 ? { head: text, tail: '' } : { head: `${text.slice(0, at)} -`, tail: text.slice(at + 3) }
+})
+
+// Smoke (docs/PLAN.md §4.3): the intro once per full page load and the scroll smoke, neither under
+// reduced motion. SSR renders the intro's cover (CSS hides it under reduced motion and without JS);
+// the browser decides in onMounted: unmount under reduced motion, else run until AgeGate reports
+// the gate closed. The scroll smoke exists in the browser only.
+const smoke = ref(true)
+const motionOk = ref(false)
+const gateClosed = ref(false)
+
+// F44: GA4 only when configured and consented. While the consent banner shows, the page is padded
+// by its height, so the footer links are never covered.
+const bannerHeight = ref(0)
+
+onMounted(() => {
+  motionOk.value = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (!motionOk.value) smoke.value = false
+  initAnalytics(GA_ID.value)
+})
+
+const scrollBehavior = (): ScrollBehavior => (reduceMotion.value ? 'auto' : 'smooth')
+
+// Already on /#standorte: the router sees a duplicate navigation and does not scroll again,
+// so scroll here (the section's scroll-margin keeps it clear of the header).
+function toLocations(e: MouseEvent) {
+  if (route.path !== '/' || route.hash !== '#standorte') return
+  e.preventDefault()
+  document.getElementById('standorte')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
+}
+
+// header.home and the wordmark: / at the top. Already on / (no hash) the router ignores the
+// duplicate navigation, so scroll up here; from /#… or another page the router does it
+// (app/router.options.ts).
+function toTop(e: MouseEvent) {
+  if (route.fullPath !== '/') return
+  e.preventDefault()
+  window.scrollTo({ top: 0, behavior: scrollBehavior() })
+}
+
+// header.contact → the footer (#kontakt) on every page. Focus follows (like the hero CTA and
+// #standorte), so the next Tab continues in the footer, not back in the header.
+function toContact() {
+  const footer = document.getElementById('kontakt')
+  footer?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
+  footer?.focus({ preventScroll: true })
+}
+</script>
+
+<template>
+  <div class="flex min-h-svh flex-col" :style="bannerHeight ? { paddingBottom: `${bannerHeight}px` } : undefined">
+    <a
+      href="#main"
+      class="sr-only rounded-full bg-primary text-[1.1875rem] font-extrabold text-primary-foreground focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[1300] focus:px-5 focus:py-2.5"
+      >{{ S.skipLink }}</a
+    >
+    <!-- Header (docs/PLAN.md §4.3 "Website draft" 1, F36): the draft's #0E0F18 bar, 86 px from lg
+         (--header-h in main.css), 64 px below. Wordmark left (F35 vector, 362:71); right Instagram,
+         Home, Standorte (Anton, Off White) and the Kontakt pill (Pink, dark purple Anton 24 px: the
+         large-text rule for 4.4:1). WhatsApp waits for the owner's number (§10). Below sm one row
+         cannot hold all five: Instagram (also in the footer) and Home (the wordmark goes to the same
+         place) start at sm, and the paddings tighten below 375 px so wordmark + Standorte + Kontakt
+         fit at 320 px. Hover: a Pink underline, so the text stays Off White at every size. -->
+    <header class="sticky top-0 z-[1200] bg-bar">
+      <div
+        class="mx-auto flex h-16 max-w-[90rem] items-center justify-between gap-2 px-2 min-[375px]:px-4 lg:h-[5.375rem] lg:px-[clamp(1rem,4vw,3.5rem)]"
+      >
+        <NuxtLink to="/" class="inline-flex min-h-11 shrink-0 items-center rounded-lg" @click="toTop">
+          <img
+            src="/brand/logo-vereinfacht.svg"
+            :alt="S['header.logo.alt']"
+            width="362"
+            height="71"
+            class="h-5 w-auto min-[375px]:h-6 sm:h-8 lg:h-12"
+          />
+        </NuxtLink>
+        <nav class="flex items-center gap-0.5 min-[375px]:gap-1 sm:gap-2 lg:gap-7">
+          <a
+            v-if="instagram"
+            :href="instagram"
+            target="_blank"
+            rel="noopener"
+            :aria-label="S['header.instagram']"
+            class="hidden size-11 place-items-center rounded-full text-foreground transition-colors duration-200 hover:text-secondary sm:grid"
+          >
+            <svg
+              class="size-6"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
+              <circle cx="12" cy="12" r="4" />
+              <circle cx="17.2" cy="6.8" r="0.6" fill="currentColor" />
+            </svg>
+          </a>
+          <NuxtLink to="/" class="nav-link hidden sm:inline-flex" @click="toTop">{{ S['header.home'] }}</NuxtLink>
+          <NuxtLink :to="{ path: '/', hash: '#standorte' }" class="nav-link inline-flex" @click="toLocations">{{
+            S['header.locations']
+          }}</NuxtLink>
+          <a
+            href="#kontakt"
+            class="heading inline-flex h-11 items-center rounded-full bg-primary px-3 text-2xl leading-none tracking-[0.04em] text-primary-foreground transition duration-200 hover:brightness-110 min-[375px]:px-4 lg:px-12"
+            @click.exact.prevent="toContact"
+            >{{ S['header.contact'] }}</a
+          >
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1" class="flex-1 focus:outline-none">
+      <slot />
+    </main>
+
+    <!-- Footer (docs/PLAN.md §4.3 "Website draft" 8, F36): #kontakt, the #0E0F18 bar. Centre:
+         footer.email (mailto), footer.claim, then Instagram · Datenschutz · Impressum (F47). Left and right
+         the decorative Modak words (aria-hidden, one word group per line, from lg: below that they
+         would squeeze the centre). Focusable (-1) so header.contact can move focus here. -->
+    <footer
+      id="kontakt"
+      tabindex="-1"
+      class="scroll-mt-[var(--header-h)] bg-bar px-6 py-16 focus:outline-none lg:px-[clamp(1.5rem,5vw,4.75rem)] lg:py-24"
+    >
+      <div class="mx-auto flex max-w-[90rem] items-center justify-between gap-10">
+        <p aria-hidden="true" class="footer-decor hidden lg:block">
+          <template v-for="(group, i) in decorLines(S['footer.decor.left'])" :key="i"
+            ><br v-if="i" />{{ group }}</template
+          >
+        </p>
+        <div class="flex min-w-0 flex-1 flex-col items-center gap-4 text-center lg:flex-none">
+          <p v-if="email" class="text-[clamp(1.375rem,2.2vw,2rem)] leading-snug font-bold text-balance">
+            {{ S['footer.emailPrefix'] }}
+            <a
+              :href="`mailto:${email}`"
+              class="rounded-md underline decoration-foreground/40 decoration-1 underline-offset-4 transition-colors duration-200 hover:decoration-primary"
+              >{{ email }}</a
+            >
+          </p>
+          <p v-if="claim.head" class="text-lg font-semibold text-balance">
+            {{ claim.head }}
+            <span v-if="claim.tail" class="whitespace-nowrap">{{ claim.tail }}</span>
+          </p>
+          <div class="mt-6 flex flex-wrap items-center justify-center gap-x-4 sm:mt-10 sm:gap-x-6">
+            <!-- F47: Instagram first, as in the header; DOM order = visual order = Tab order. -->
+            <a
+              v-if="instagram"
+              :href="instagram"
+              target="_blank"
+              rel="noopener"
+              :aria-label="S['header.instagram']"
+              class="grid size-11 place-items-center rounded-full transition-colors duration-200 hover:text-secondary"
+            >
+              <svg
+                class="size-[1.875rem]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
+                <circle cx="12" cy="12" r="4" />
+                <circle cx="17.2" cy="6.8" r="0.6" fill="currentColor" />
+              </svg>
+            </a>
+            <NuxtLink to="/datenschutz" class="footer-link">{{ S['footer.privacy'] }}</NuxtLink>
+            <NuxtLink to="/impressum" class="footer-link">{{ S['footer.imprint'] }}</NuxtLink>
+            <!-- §6 footer.consent (F44, only when GA is configured): reopens the consent banner. -->
+            <button v-if="GA_ID" type="button" class="footer-link cursor-pointer" @click="openConsent">
+              {{ S['footer.consent'] }}
+            </button>
+          </div>
+        </div>
+        <p aria-hidden="true" class="footer-decor hidden text-right lg:block">
+          <template v-for="(group, i) in decorLines(S['footer.decor.right'])" :key="i"
+            ><br v-if="i" />{{ group }}</template
+          >
+        </p>
+      </div>
+    </footer>
+
+    <ScrollSmoke v-if="motionOk" />
+    <SmokeIntro v-if="smoke" :hold="!gateClosed" @done="smoke = false" />
+    <AgeGate :enabled="ageGate" @closed="gateClosed = true" />
+    <ConsentBanner v-if="GA_ID" @height="bannerHeight = $event" />
+  </div>
+</template>
+
+<script lang="ts">
+// §6 footer.decor.*: "one word group per line" — the alpha's breaks (Snacks, / Drinks & / More and
+// 24/7 / Premium / Stuff): a break after every space, except that "&" stays with the word before it.
+const decorLines = (text: string) => text.replace(/ &/g, ' &').split(' ')
+</script>
+
+<style scoped>
+@reference "../assets/main.css";
+
+/* header.home / header.locations: Anton, Off White; hover underlines in Pink (non-text 3:1). */
+.nav-link {
+  @apply heading min-h-11 items-center rounded-full px-1.5 text-base tracking-[0.04em] text-foreground underline-offset-8 decoration-2 decoration-primary transition-colors duration-200 hover:underline min-[375px]:px-2 sm:text-xl lg:text-2xl;
+}
+.footer-link {
+  @apply inline-flex min-h-11 items-center rounded-md px-1.5 text-lg font-bold underline-offset-4 decoration-2 decoration-primary hover:underline;
+}
+/* Decorative Modak words (§6 footer.decor.*), deliberately faint on the bar. */
+.footer-decor {
+  @apply flex-1 font-decor text-[clamp(2.75rem,4.6vw,5rem)] leading-[0.9] text-decor uppercase;
+}
+</style>

@@ -1,74 +1,46 @@
 # Smoke MKK
 
 Website and store finder for Smoke MKK's vending machines (vapes, drinks, snacks) in and around the Main-Kinzig-Kreis.
-Vue 3 SPA with an OpenStreetMap map, ASP.NET Core API, PostgreSQL, all in Docker.
+Nuxt 4 (server-rendered Vue) with an OpenStreetMap map, Umbraco 17 as CMS and API, SQL Server. Rebuild in progress since 2026-12-07; the previous Vue SPA + Postgres alpha is git tag `alpha-final`.
 
-Plan and rules: [`docs/PLAN.md`](docs/PLAN.md). Agent setup: [`CLAUDE.md`](CLAUDE.md).
-
-## Run
-
-Requires Docker Desktop.
-
-```powershell
-Copy-Item .env.example .env   # then set DB_PASSWORD and VENDON_API_KEY
-docker compose up --build -d
-```
-
-Open http://localhost.
+Plan and rules: [`docs/PLAN.md`](docs/PLAN.md). Requirements (German, approved by OMS): [`docs/PFLICHTENHEFT.md`](docs/PFLICHTENHEFT.md). Agent setup: [`CLAUDE.md`](CLAUDE.md).
 
 ## Run without Docker (Windows)
 
-One script starts everything, using your installed PostgreSQL (16 or newer) for a separate project database on port 5433 in the git-ignored `.localdb/` folder. The PostgreSQL service on 5432 is not touched.
+Needs .NET 10 SDK, Node 24 and SQL Server LocalDB (comes with Visual Studio or the SQL Server Express installer).
 
 ```powershell
 .\scripts\dev.ps1
 ```
 
-On the first run it creates `.env` with random secrets and the database. Then it starts the API (http://localhost:5000) and the site (http://localhost:5174) in their own windows, and opens the site once both answer. Running it again while everything is up changes nothing.
+It starts LocalDB, creates the database `SmokeMkk`, adds missing generated values to `.env` (local test admin, Delivery API key), then starts Umbraco (http://localhost:5000, backoffice at `/umbraco`) and the site (http://localhost:5174) in their own windows. The first start installs Umbraco, imports the document types (uSync) and seeds the sites, machines and texts. Put your `VENDON_API_KEY` into `.env` for live stock.
 
 ```powershell
+.\scripts\dev.ps1 -Reset   # drop the local database first: fresh install and seed
 .\scripts\dev.ps1 -Stop
 ```
 
 If PowerShell refuses to run scripts, use `powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1`.
 
-## Local development
+## Run with Docker
+
+Needs Docker Desktop with WSL. Untested so far (WSL is not installed on the dev machine).
 
 ```powershell
-docker compose up db -d
-dotnet run --project backend          # http://localhost:5000
-npm run dev --prefix frontend -- --port 5174   # http://localhost:5174, proxies /api
+Copy-Item .env.example .env   # then fill in every value
+docker compose up --build -d
 ```
 
-For `dotnet run`, set the connection string and the Vendon key in your shell, for example:
+Open http://localhost; the backoffice is http://localhost/umbraco.
 
-```powershell
-$env:ConnectionStrings__Default = "Host=localhost;Database=smoke;Username=smoke;Password=<DB_PASSWORD>"
-$env:VENDON_API_KEY = "<VENDON_API_KEY>"
-```
+## Editing
 
-`docker compose up db -d` does not publish a host port. To run the API outside Docker, publish the database on host port 5433 with a local override, and use `Port=5433` in the connection string. Port 5432 is already taken by another Postgres on the dev machine.
-
-Migrations: `dotnet tool restore` inside `backend/`, then `dotnet ef migrations add <Name>`.
+Sign in at `/umbraco`. Texts of the home page, Impressum and Datenschutz, the sites and machines, the traffic-light threshold, the Instagram link and the Google Analytics ID are edited there (`docs/PLAN.md` §5.1). Stock, product names and prices are edited in Vendon Cloud; the site follows within a minute.
 
 ## Stock
 
-Stock, names and prices come live from the Vendon Cloud API: the API polls `machine/{vendonId}/products` for every machine with the server-side `VENDON_API_KEY` every `VENDON_POLL_SECONDS` (default 60) and serves the last list it fetched. Edit stock and prices in Vendon Cloud; the site follows within a minute. Nothing is stored in the database apart from the sites and machines (`GET /api/locations`); the machine id is the Vendon device number (`[32]` in Vendon is `/api/machines/32/inventory`).
+Umbraco polls `machine/{vendonId}/products` on the Vendon Cloud API for every published machine with the server-side `VENDON_API_KEY` every `VENDON_POLL_SECONDS` (default 60) and serves the last list. Visitors see a traffic light (verfügbar / nur noch wenige / ausverkauft), never counts. Categories come from a keyword rule (`docs/PLAN.md` §4.2).
 
-Categories are derived from the product name by a keyword rule (`docs/PLAN.md` §4.2); anything unmatched shows under "Sonstiges". The site has no product images yet (`docs/PLAN.md` §10).
+## Alpha tools (retired)
 
-## Live server
-
-See `docs/PLAN.md` §8 "Live server": published API under systemd, static frontend under nginx, no Docker.
-
-```powershell
-.\scripts\deploy.ps1          # build here, upload with pscp, swap folders, restart smokemkk-api, check
-.\scripts\deploy.ps1 -SkipBuild
-```
-
-Needs PuTTY (`plink`, `pscp`) on PATH and the server key at `secrets/private.ppk` (git-ignored). Server secrets live in `/etc/smokemkk.env` and are edited by hand.
-
-## Open items for the owner
-
-- TODO: product photos for the 9 seeded products (see "Product images").
-- TODO: Impressum and Datenschutz texts.
+`scripts/deploy.ps1` (old VM) and `scripts/deploy-pages.ps1` (GitHub Pages snapshot) deploy the alpha and do not work with the rebuild. Hosting on Strato comes with a later ticket.

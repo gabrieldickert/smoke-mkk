@@ -1,6 +1,8 @@
-# Smoke MKK — Phase 1 implementation plan
+# Smoke MKK — implementation plan
 
-*Status: T0, B1–B3, F1–F13 done and committed (F10 = UX audit + owner additions, aurora on all sections kept by the owner 2026-09-26; F11–F13 = smoke intro, scroll/divider smoke, bigger hero headline, 2026-09-26; B4 = 24 sites from the Vendon export, 2026-09-26, seed checked on a fresh DB; B5 + F15 = one pin per location with a machine picker, 24 locations / 39 machines, 2026-09-26; F16–F17 = stock list gap to scrollbar and flush sticky headings, F19 = taller map + panel on desktop, 2026-09-26; F22 = section smoke reveal over #standorte, held before the map shows, plus the sprite edge fix, 2026-09-26; UX audit 2 → F23–F25 done 2026-09-26, F14 folded into F24; B6 + F28 = Vendon ids and machine photos from the Vendon Cloud API, 2026-10-08; B7–B9 + F29–F31 = live stock from Vendon (poller, name merge, product search), stock tables / PUT / product images removed, 2026-10-08; B10 + F32 = Vendon bookkeeping rows hidden, product filter in the detail view, 2026-10-08; live on https://31-70-83-196.sslip.io via scripts/deploy.ps1; F33 = static copy with a data snapshot on https://gabrieldickert.github.io/smoke-mkk-static-host/ via scripts/deploy-pages.ps1, 2026-11-12; B11 dropped; F34 = corporate-identity palette, fonts and shapes, 2026-12-06) · API + site verified end to end without Docker (local Postgres 16 on 5433, see README) · T2 compose run still blocked on WSL · Owner: the PM/orchestrator (`.claude/agents/smokemkk-pm.md`).*
+*Status 2026-12-07: **rebuild started.** OMS approved the Pflichtenheft (`docs/PFLICHTENHEFT.md`); the site moves to Nuxt 4 + Umbraco 17 + SQL Server. Milestone **R1** = the alpha's behaviour on the new stack with editable texts (§9.1). The alpha is tagged `alpha-final`; everything below that describes behaviour (§3 data, §4.2 Vendon rules, §4.3 design, §6 copy) stays binding for the port unless §2 "Rebuild" or §4 says otherwise. Owner: the PM/orchestrator.*
+
+*Alpha status (history): T0, B1–B3, F1–F13 done and committed (F10 = UX audit + owner additions, aurora on all sections kept by the owner 2026-09-26; F11–F13 = smoke intro, scroll/divider smoke, bigger hero headline, 2026-09-26; B4 = 24 sites from the Vendon export, 2026-09-26, seed checked on a fresh DB; B5 + F15 = one pin per location with a machine picker, 24 locations / 39 machines, 2026-09-26; F16–F17 = stock list gap to scrollbar and flush sticky headings, F19 = taller map + panel on desktop, 2026-09-26; F22 = section smoke reveal over #standorte, held before the map shows, plus the sprite edge fix, 2026-09-26; UX audit 2 → F23–F25 done 2026-09-26, F14 folded into F24; B6 + F28 = Vendon ids and machine photos from the Vendon Cloud API, 2026-10-08; B7–B9 + F29–F31 = live stock from Vendon (poller, name merge, product search), stock tables / PUT / product images removed, 2026-10-08; B10 + F32 = Vendon bookkeeping rows hidden, product filter in the detail view, 2026-10-08; live on https://31-70-83-196.sslip.io via scripts/deploy.ps1; F33 = static copy with a data snapshot on https://gabrieldickert.github.io/smoke-mkk-static-host/ via scripts/deploy-pages.ps1, 2026-11-12; B11 dropped; F34 = corporate-identity palette, fonts and shapes, 2026-12-06) · API + site verified end to end without Docker (local Postgres 16 on 5433, see README) · T2 compose run still blocked on WSL · Owner: the PM/orchestrator (`.claude/agents/smokemkk-pm.md`).*
 
 This is the constitution for phase 1. Anyone — human or agent — picking the project up reads `CLAUDE.md` first, then this file, then takes a ticket from §9. The two specialists implement against §5 (contract) and §6 (copy) **as written here**. Changing either is the PM's decision and is written back here before anyone codes against it.
 
@@ -8,7 +10,9 @@ This is the constitution for phase 1. Anyone — human or agent — picking the 
 
 Smoke MKK operates 39 self-service vending machines at 24 sites (vapes, drinks, snacks) around the Main-Kinzig-Kreis, Hessen (one site in Lohr, Bavaria); Vendon export of 2026-09-11, see §3. Their only web presence is a Linktree (https://linktr.ee/smoke.mkk) with one Google-Maps link per machine plus Instagram/TikTok. Goal: an own website that replaces the Linktree — a Vue SPA with an OpenStreetMap store finder where every machine is a marker and clicking it shows that machine's current inventory. A B2C/B2B shop follows later (§11). Everything runs in Docker: Vue.js, ASP.NET Core, PostgreSQL.
 
-**Phase 1 scope:** SPA (animated hero, map + inventory panel, machine cards, 18+ modal, Impressum/Datenschutz), a minimal API, Postgres, docker compose.
+**Phase 1 scope (alpha, done):** SPA (animated hero, map + inventory panel, machine cards, 18+ modal, Impressum/Datenschutz), a minimal API, Postgres, docker compose.
+
+**Rebuild (since 2026-12-07):** OMS's Lastenheft v0.3 (2026-10-16) asks for a site OMS edits without code, with forms, product wishes, roles + 2FA and German hosting. The Pflichtenheft answers it with **Nuxt 4 (SSR) + Umbraco 17 LTS + SQL Server**; OMS approved it on 2026-12-07. The Pflichtenheft is the requirement source for the rebuild (its numbers ST1…NF14 are used in tickets); this file stays the implementation constitution.
 
 ## 2. Decisions taken with the owner (2026-09-25)
 
@@ -21,6 +25,20 @@ Smoke MKK operates 39 self-service vending machines at 24 sites (vapes, drinks, 
 | Design method | **`ui-ux-pro-max` is invoked at the start of every frontend ticket** — design, components, layout, review | structural: frontmatter + first-action rule in `smokemkk-frontend` |
 | Engineering skills | **addyosmani/agent-skills** plugin enabled project-wide (`.claude/settings.json`) | `CLAUDE.md` §1 maps work → skill |
 | Watermelon UI | https://github.com/WatermelonCorp/watermelon-platform is React 19 / Radix / Motion-for-React — **not embeddable in Vue**. Visual reference only. | a Watermelon block may be hand-ported to Vue with motion-v when a specific one is wanted |
+
+**Rebuild decisions (PM with the owner, 2026-12-07):**
+
+| Topic | Decision | Consequence |
+|---|---|---|
+| Stack | **Umbraco 17.8 (.NET 10) + Nuxt 4.7 (SSR) + SQL Server**, per Pflichtenheft §2.2 | Postgres, EF Core migrations, `Seed.cs`, nginx and the Vite SPA leave the tree |
+| Layout | **Replace in place**: `backend/` = Umbraco project, `frontend/` = Nuxt app | agent fences unchanged; the alpha lives on as tag `alpha-final` |
+| Database | **LocalDB** (`(localdb)\MSSQLLocalDB`) for development, **SQL Server 2022 Express** container in compose | no Docker needed to develop |
+| Document types | **uSync** (`backend/uSync/`), imported on startup; doc types, data types and templates only — **never content** | first new dependency of the rebuild (§10) |
+| Locations / machines | **Umbraco content** (`location` → `machine`), created once at startup from §3 when no `location` exists; published = public (replaces `IsActive`) | operator edits survive; Vendon master-data sync (Pflichtenheft ST7) is a later ticket |
+| Live stock | §4.2 Vendon rules **ported unchanged**; machines come from published content, threshold and stale minutes from the `settings` node | Pflichtenheft B3 done by the port |
+| Contract | §5 shapes **unchanged** in R1 | the ported components need no contract change |
+| Page texts | Nuxt reads them **server-side** from Umbraco's Content Delivery API (API key, never in the browser) | §5 "Content model" |
+| Public copy | The GitHub Pages copy stays at its last snapshot; `deploy-pages.ps1` and `deploy.ps1` are alpha tools and retire | hosting (Strato, Caddy) is a later ticket |
 
 ## 3. Research results (seed data)
 
@@ -151,9 +169,49 @@ Seed stock: every active machine gets all 13 products; quantities rotate per mac
 
 ## 4. Architecture
 
-Versions (confirmed Sept 2026): Vue 3 + Vite 8, Tailwind 4, Leaflet **1.9.4** (2.0 is alpha — stay on 1.9), motion-v, .NET 10, `Npgsql.EntityFrameworkCore.PostgreSQL` 10.0.x, `postgres:17-alpine`, Node 24.
+Versions (rebuild, checked 2026-12-07): **Umbraco.Cms 17.8.x** on .NET 10, **uSync 17.x**, SQL Server 2022 Express / LocalDB, **Nuxt 4.7.x** (Vue 3.5, Vite), Tailwind 4 via `@tailwindcss/vite`, Leaflet **1.9.4** (2.0 is alpha — stay on 1.9), motion-v, Node 24.
 
-### 4.1 Layout and ownership
+### 4.0 Rebuild architecture (R1)
+
+```
+browser ──HTTP──▶ web (Nuxt, Nitro server, :3000 in the container, :5174 in dev)
+                    ├─ pages rendered on the server; texts from Umbraco's Delivery API (server-side, Api-Key header)
+                    ├─ /api/**    proxied unchanged to api   (§5 routes, the browser calls these)
+                    ├─ /umbraco/** proxied to api            (backoffice for editors; the Delivery API there still needs the key)
+                    └─ /media/**  proxied to api             (images editors upload)
+                  api (Umbraco 17, ASP.NET Core, :8080 in the container, :5000 in dev)
+                    ├─ backoffice /umbraco (German UI), Delivery API (key-protected, not public)
+                    ├─ §5 routes as minimal-API endpoints, VendonPoller as hosted service (§4.2)
+                    └─ uSync import + one-time seeder on startup
+                  db (SQL Server; LocalDB in dev)
+```
+
+Only `web` publishes a port. The browser never talks to Umbraco directly except an editor using `/umbraco`.
+
+### 4.1 Layout and ownership (rebuild)
+
+```
+C:\smokemkk\
+  CLAUDE.md  docs/  README.md  .gitignore  .env.example  docker-compose.yml  .claude/  scripts/   ← PM
+  backend/                                                ← smokemkk-backend
+    SmokeMkk.Cms.csproj       Umbraco.Cms 17.8.x, uSync 17.x
+    Program.cs                Umbraco builder (backoffice, website, Delivery API, composers), §5 routes, DTO records
+    Vendon.cs                 ported from the alpha: VendonPoller + static Vendon helpers (§4.2)
+    Seeder.cs                 one-time content seed (§3 + §6 texts), runs only when no `location` exists
+    uSync/v17/                doc types, data types (generated by uSync, committed)
+    appsettings.json          Umbraco config (German backoffice, Delivery API on + private, uSync import on startup)
+    Properties/launchSettings.json   http://localhost:5000
+    Dockerfile, .dockerignore sdk:10.0 → aspnet:10.0, listens on 8080
+  frontend/                                               ← smokemkk-frontend
+    nuxt.config.ts            ssr, runtimeConfig, routeRules proxies, @tailwindcss/vite
+    app/                      app.vue, layouts/default.vue, pages/{index,impressum,datenschutz}.vue, components/, assets/main.css,
+                              utils/ (api.ts §5 mirror, strings.ts §6 microcopy, analytics.ts, rotation.ts, smoke.ts)
+    server/utils/umbraco.ts   Delivery API reads (server only, key from runtimeConfig)
+    public/                   fonts/, brand/, logo, favicon, robots.txt (moved over unchanged)
+    Dockerfile, .dockerignore node:24-alpine build → node:24-alpine runtime (`node .output/server/index.mjs`)
+```
+
+### 4.1a Layout of the alpha (history)
 
 ```
 C:\smokemkk\
@@ -189,9 +247,21 @@ C:\smokemkk\
       views/LegalView.vue
 ```
 
-### 4.2 Backend — ASP.NET Core minimal API + EF Core + Npgsql
+### 4.2 Backend — Umbraco 17 (rebuild) · ASP.NET Core minimal API (alpha rules, still binding where noted)
 
-Entities (EF defaults, no naming plugin):
+**Rebuild (R-B1).** The backend is an Umbraco 17 site. What changes against the alpha text below:
+
+- **Startup:** Umbraco's unattended install creates the schema on an empty database (`Umbraco:CMS:Unattended:InstallUnattended=true`, admin user from `UMBRACO_ADMIN_NAME` / `UMBRACO_ADMIN_EMAIL` / `UMBRACO_ADMIN_PASSWORD`; the database is created if missing); uSync imports `backend/uSync/` (doc types and data types only, `ImportAtStartup` = settings, never content); then `Seeder` runs. Backoffice UI language German (`de-DE`) for the admin user and as default.
+- **Seeder** (replaces `Seed.cs`, same rule "never overwrites"): when no content of type `location` exists, create and publish the §5 "Content model" tree with the §3 sites and machines (machine `number` = §3 id, `vendonId`, `label`, `pictureUrl` from §3) and the `settings`, `home` and two `legalPage` nodes filled with today's §6 texts; otherwise do nothing. If the doc types are not there yet, log a Warning and skip (the next start retries). Each node is created once; a restart never adds a second tree.
+- **Entities:** none. `Location` and `Machine` are content (§5 "Content model"); there are no custom tables in R1. `Category` and `Availability` stay C# enums.
+- **VendonPoller:** unchanged except the machine list: each pass reads the **published** `machine` nodes (number + vendonId) from the published content cache, and reads `stockLowPercent` from the `settings` node (default 45 when empty or out of 1–99), so a changed threshold acts on the next pass (Pflichtenheft B3, ≤ ~80 s). `STOCK_LOW_PERCENT` is gone. The dictionary stays keyed by machine `number`.
+- **Inventory route:** the 404 check asks the published content (a published `machine` with that `number` under a published `location`); stale minutes come from `settings.staleMinutes` (default 30, 1–1440), `VENDON_STALE_MINUTES` is gone. `VENDON_API_KEY`, `VENDON_BASE_URL`, `VENDON_POLL_SECONDS` stay env vars.
+- **`/api/locations`:** published `location` nodes with ≥ 1 published `machine` child; `id` = the location node's Umbraco int id, `slug` = the `slug` property, `name` = node name, other fields from properties; machines sorted by label, then number; output-cached 60 s as before. Shapes per §5.
+- **Delivery API:** `Umbraco:CMS:DeliveryApi:Enabled=true`, `PublicAccess=false`, `ApiKey` from env `DELIVERY_API_KEY`; content only (no media API needed in R1).
+- Kept from the alpha verbatim: Vendon mapping, hide rule, traffic light + `CheckAvailability()` startup check, search, keyword lists, logging, key handling, JSON options.
+- Not kept: EF Core, Npgsql, migrations, `dotnet-ef` tool, `Db.cs`, `Seed.cs`, output cache on the inventory route (never had one since B8).
+
+Alpha entities (history; EF defaults, no naming plugin):
 
 - `Location(Id, Slug, Name, Street, PostalCode, City, Lat, Lng, GoogleMapsUrl)` — `Slug` unique; one map marker (B5)
 - `Machine(Id, LocationId, Label, IsActive, VendonId)` — FK to `Location`; `Label` non-null, `""` when alone at its site; inventory hangs off the machine (B5; before B5 `Machine` carried the site fields); `VendonId` (B6) is the machine's id in the Vendon Cloud API (§3), non-null, unique, not exposed in §5 until the sync needs it; `PictureUrl` (B6) is the nullable absolute URL of the machine's photo (§3 "Machine photos"), exposed as `pictureUrl` in §5
@@ -236,6 +306,17 @@ Rules:
 ### 4.3 Frontend — Vue 3 + Vite + TS + Tailwind 4 + Inspira UI + motion-v
 
 **Every frontend ticket starts by invoking the `ui-ux-pro-max` skill** (design system, palette, typography, layout, UX guidelines) — not only F1. In F1 it additionally decides palette + font pairing; later tickets use it to review what they touch.
+
+**Rebuild (R-F1): Nuxt 4.** The design, components and behaviour described in this section stay as they are; what changes is the shell:
+
+- `nuxt.config.ts`: SSR on; `vite.plugins: [tailwindcss()]`; `css: ['~/assets/main.css', 'leaflet/dist/leaflet.css']`; `app.head` with `lang="de"`, `class="dark"`, title/description/OG from the `home` node (fallback §6); `runtimeConfig.umbracoUrl` (env `NUXT_UMBRACO_URL`, default `http://localhost:5000`) and `runtimeConfig.deliveryApiKey` (env `NUXT_DELIVERY_API_KEY`) — both **server-only**, never in `runtimeConfig.public`; `routeRules` proxy `/api/**`, `/umbraco/**`, `/media/**` to `umbracoUrl` (dev and production alike).
+- Pages: `app/pages/index.vue` (was `HomeView.vue`), `impressum.vue` and `datenschutz.vue` (was `LegalView.vue`); `app/layouts/default.vue` (was `App.vue`: header, footer, skip link, `<AgeGate>`, `<ConsentBanner>`, smoke intro); unknown paths → Nuxt 404 page with a link home (§6 strings).
+- Content: `server/utils/umbraco.ts` fetches `home`, `settings` and the legal page from the Delivery API (§5 "Content model"); pages read them with `useAsyncData` + a Nitro server route (`server/api/_content/[type].get.ts` or similar, name of the specialist's choosing **under** `/api/_content/`, so it never collides with §5 routes) — the key stays on the server. Content is part of the SSR HTML. Rich text (legal pages) is rendered with `v-html`: editors are trusted, the HTML comes from the backoffice only.
+- Client-only parts: `MachineMap` (Leaflet touches `window`) as `MachineMap.client.vue` or inside `<ClientOnly>` with a same-size placeholder (no layout shift); `localStorage` reads (age gate, consent) in `onMounted`; smoke canvases client-only. The location list and panel render on the server with the locations fetched in SSR (text alternative to the map, Pflichtenheft ST2).
+- `frontend/app/utils/api.ts` mirrors §5 verbatim; `getJson` keeps relative `/api/...` URLs on the client and uses `umbracoUrl` on the server (`useRequestFetch`/`$fetch` both fine). `VITE_API_BASE` is gone.
+- Analytics: the GA4 id comes from `settings.gaMeasurementId` (SSR payload) instead of `VITE_GA_MEASUREMENT_ID`; empty → no banner, no footer link, nothing loads (same rules as F44). The age gate shows only when `settings.ageGateEnabled` is true.
+- Strings: every §6 key that §6 "Rebuild: where each string lives" assigns to the frontend goes into `app/utils/strings.ts` (one flat object, German values, keys as in §6). No i18n module.
+- Dependencies: `nuxt` replaces `vue`, `vue-router`, `vite`, `@vitejs/plugin-vue`, `vue-tsc` scripts (Nuxt brings them; type-check via `nuxi typecheck`, which needs `vue-tsc` + `typescript` as dev deps). Keep `leaflet`, `@types/leaflet`, `motion-v`, `@vueuse/core`, `@inspira-ui/plugins`, `tw-animate-css`, `tailwindcss`, `@tailwindcss/vite`. No Nuxt modules in R1 (no `@nuxtjs/tailwindcss`, no `@nuxt/image`, no i18n).
 
 Scaffold: `npm create vue@latest frontend` → TypeScript + Router only (no Pinia, no test runners).
 Dependencies: `tailwindcss @tailwindcss/vite` (dev), `@vueuse/core motion-v tw-animate-css @inspira-ui/plugins leaflet`, `@types/leaflet` (dev). Nothing else without a PM decision written here. (No `clsx`/`tailwind-merge`/`lib/utils.ts`: the Inspira components import `cn` from `@inspira-ui/plugins`.)
@@ -423,49 +504,25 @@ Assets (into `frontend/public/brand/`; the PM passes the source paths at dispatc
 
 Legal (owner decision, 2026-12-06): product and category names, `Vape` included, may appear in the site's own copy, so `slider.words` carries `Vape` as in the draft. What stays out: paid advertising for vapes or tobacco (Google Ads/AdSense or any other ad network) and copy that plays down health risks or appeals to minors (§6 copy rules). The English display lines (`Get your … here!`, `24/7 Premium Stuff`, `What’s inside?`, `Find your spot`) are the owner's wording, knowingly English like the site title.
 
-### 4.4 Docker
+### 4.4 Docker (rebuild)
 
-`docker-compose.yml` (PM) — only `web` publishes a host port:
+`docker-compose.yml` (PM) — only `web` publishes a host port. Untested until WSL is installed (§8).
 
-```yaml
-services:
-  db:
-    image: postgres:17-alpine
-    environment: { POSTGRES_USER: smoke, POSTGRES_PASSWORD: ${DB_PASSWORD}, POSTGRES_DB: smoke }
-    volumes: [pgdata:/var/lib/postgresql/data]
-    healthcheck: { test: ["CMD-SHELL", "pg_isready -U smoke -d smoke"], interval: 5s, timeout: 3s, retries: 10 }
-  api:
-    build: ./backend
-    environment:
-      ConnectionStrings__Default: Host=db;Database=smoke;Username=smoke;Password=${DB_PASSWORD}
-      ADMIN_API_KEY: ${ADMIN_API_KEY}
-    depends_on: { db: { condition: service_healthy } }
-  web:
-    build: ./frontend
-    ports: ["80:80"]
-    depends_on: [api]
-volumes: { pgdata: {} }
-```
+- `db`: `mcr.microsoft.com/mssql/server:2022-latest`, `ACCEPT_EULA=Y`, `MSSQL_PID=Express`, `MSSQL_SA_PASSWORD=${DB_PASSWORD}` (SQL Server's complexity rule: ≥ 8 chars with upper, lower, digit, symbol), volume `mssql:/var/opt/mssql`, healthcheck `sqlcmd -C -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -Q "SELECT 1"` (`/opt/mssql-tools18/bin/sqlcmd`).
+- `api`: `build: ./backend`; `ConnectionStrings__umbracoDbDSN=Server=db;Database=SmokeMkk;User Id=sa;Password=${DB_PASSWORD};TrustServerCertificate=true`, `ConnectionStrings__umbracoDbDSN_ProviderName=Microsoft.Data.SqlClient`, `UMBRACO_ADMIN_*`, `DELIVERY_API_KEY`, `VENDON_*`; volumes `media:/app/wwwroot/media`, `umbraco-data:/app/umbraco/Data` (logs, temp, data-protection keys); `depends_on: db (service_healthy)`.
+- `web`: `build: ./frontend`, `NUXT_UMBRACO_URL=http://api:8080`, `NUXT_DELIVERY_API_KEY=${DELIVERY_API_KEY}`, `ports: ["80:3000"]`, `depends_on: api`.
 
-`frontend/nginx.conf` (F1) — `proxy_pass` **without** trailing slash so `/api/...` is forwarded unchanged:
+Dockerfiles: backend `mcr.microsoft.com/dotnet/sdk:10.0` → `dotnet publish -c Release -o /out` → `mcr.microsoft.com/dotnet/aspnet:10.0`, listens on 8080 (do not set `ASPNETCORE_URLS`), `uSync/` copied into the image. Frontend `node:24-alpine` → `npm ci && npm run build` → `node:24-alpine` with `.output/`, `CMD ["node", ".output/server/index.mjs"]`, `PORT=3000`.
 
-```nginx
-server {
-  listen 80;
-  root /usr/share/nginx/html;
-  gzip on; gzip_types text/css application/javascript application/json image/svg+xml;
-  location /api/ { proxy_pass http://api:8080; proxy_set_header Host $host; }
-  location / { try_files $uri $uri/ /index.html; }
-}
-```
+Local dev without Docker: `.\scripts\dev.ps1` (LocalDB + Umbraco on :5000 + Nuxt on :5174, env from `.env`).
 
-Dockerfiles are standard two-stage builds. Frontend: `node:24-alpine` → `npm ci && npm run build` → `nginx:alpine` with `nginx.conf` at `/etc/nginx/conf.d/default.conf` and `dist/` at `/usr/share/nginx/html`. Backend: `mcr.microsoft.com/dotnet/sdk:10.0` → `dotnet publish -c Release -o /out` → `mcr.microsoft.com/dotnet/aspnet:10.0`, `ENTRYPOINT ["dotnet","SmokeMkk.Api.dll"]`. Do **not** set `ASPNETCORE_URLS`; the image listens on 8080.
+### 4.4a Docker of the alpha (history)
 
-Local dev without the full stack: `docker compose up db -d`, then `dotnet run --project backend` (port 5000) and `npm run dev --prefix frontend -- --port 5174` (proxies `/api`).
+The alpha ran `postgres:17-alpine`, `api` (minimal API) and `web` (nginx with the SPA, `/api/` proxied to `api:8080`). Replaced by the block above; see tag `alpha-final`.
 
 ## 5. API contract — the bytes both specialists implement
 
-Owned by the PM. `frontend/src/api.ts` mirrors these types verbatim; `backend/Program.cs` defines them as `record`s. JSON is camelCase, enums are strings, dates are ISO-8601 UTC strings.
+Owned by the PM. `frontend/app/utils/api.ts` (rebuild; was `frontend/src/api.ts`) mirrors these types verbatim; `backend/Program.cs` defines them as `record`s. JSON is camelCase, enums are strings, dates are ISO-8601 UTC strings. **R1 keeps every shape below unchanged**; only the source of the data moves (§4.2 "Rebuild"): `Location.id` is now the location node's Umbraco id, `Machine.id` stays the machine number (§3). The content model at the end of this section is part of the contract too.
 
 ```ts
 export type Category = "Vape" | "Tobacco" | "Accessory" | "Drink" | "Snack" | "Other";   // Other since B7: no keyword matched
@@ -520,6 +577,64 @@ export interface Inventory {
 | `GET /health` | none | `200` text `ok` | — |
 
 Errors use ASP.NET's default `ProblemDetails` body. The frontend shows §6 copy, never the server message.
+
+### 5.1 Content model (rebuild, R1) — Umbraco document types
+
+Aliases are English camelCase (backoffice labels German, as in brackets). Both specialists build against these aliases; a new alias or field is the PM's to add here first. Editors (Umbraco property editors) in *italics*.
+
+**Tree:** `home` (root, the site's `/`) → children `legalPage` "Impressum" (`/impressum/`) and "Datenschutz" (`/datenschutz/`) · `settings` (root, "Einstellungen") · `locationList` (root, "Standorte", no template, no URL) → `location` → `machine`.
+
+| Doc type (label) | Allowed | Properties: alias (label) *editor* — seed value |
+|---|---|---|
+| `settings` (Einstellungen) | root, once | `instagramUrl` (Instagram-Link) *Textstring* — §3 · `contactEmail` (Kontakt-E-Mail) *Email address* — `info@smokemkk.de` · `footerClaim` (Fußzeile) *Textstring* — `© {year} Smoke MKK - Vapes, Drinks, Snacks & More!` (`{year}` replaced by the frontend) · `gaMeasurementId` (Google-Analytics-Mess-ID) *Textstring* — empty · `stockLowPercent` (Ampel-Schwelle in %) *Integer* 1–99 — `45` · `staleMinutes` (Bestand gilt als veraltet nach Minuten) *Integer* 1–1440 — `30` · `ageGateEnabled` (18+-Abfrage beim ersten Besuch) *Toggle* — on |
+| `home` (Startseite) | root, once | `metaTitle` *Textstring* — §6 html title · `metaDescription` *Textarea* — §6 meta description · `heroKicker` *Textstring* · `heroLogoAlt` *Textstring* · `sliderLead`, `sliderTail` *Textstring* · `sliderWords` *Repeatable textstrings* · `heroLead` *Textarea* · `heroCta` *Textstring* · `uspTitle`, `uspLead` *Textstring* · `uspItems` *Repeatable textstrings* · `insideTitle`, `insideLead` *Textstring* · `machineSlides` *Block List* of element type `machineSlide` (`color` *Dropdown* `bunt`/`gruen`/`pink`/`blau`/`gelb`, `title` *Textstring*, `lead` *Textstring*) in carousel order · `locationsTitle`, `locationsKicker` *Textstring* · `locationsLead` *Textarea* — all seeded with the §6 values of the matching keys |
+| `legalPage` (Rechtstext) | under `home` | `heading` (Überschrift) *Textstring* · `body` (Text) *Rich Text* — Impressum: §6 `legal.imprint.*` as HTML; Datenschutz: §6.1 as HTML, the *GA unset* variant of section 2, **without** section 7a, numbered 1–10 + Stand as rendered today |
+| `locationList` (Standorte) | root, once | — (container) |
+| `location` (Standort) | under `locationList` | node name = §3 `name` · `slug` *Textstring* · `street`, `postalCode`, `city` *Textstring* · `lat`, `lng` *Decimal* · `googleMapsUrl` *Textstring* (empty = null in §5) |
+| `machine` (Automat) | under `location` | node name = `Automat {number}` + ` {label}` when set · `number` (Automatennummer) *Integer* = §3 machine id · `label` (Bezeichnung) *Textstring* · `vendonId` (Vendon-ID) *Integer* · `pictureUrl` (Foto-URL) *Textstring* |
+
+Published = public: an unpublished `location` or `machine` is absent from §5 responses and from the poller.
+
+**Delivery API use (frontend, server-side only).** Base `{NUXT_UMBRACO_URL}/umbraco/delivery/api/v2/content`, header `Api-Key: {NUXT_DELIVERY_API_KEY}`, `Accept-Language` not needed (one culture). `home`: `GET .../content/item/` (the root route `/`); legal pages: `GET .../content/item/impressum` and `.../datenschutz`; `settings`: `GET .../content?filter=contentType:settings&take=1`. Properties arrive under `properties.{alias}`; rich text as `properties.body.markup`; repeatable textstrings as `string[]`; the block list as `properties.machineSlides.items[].content.properties`. Nitro caches these reads for 60 s at most (`cachedFunction` or `routeRules` SWR), so a published edit shows within a minute.
+
+### 5.2 R2 contract changes (in force from tickets R-B2 / R-F2; R1 code ignores this block)
+
+Pflichtenheft ST4, ST6, ST8, B7, B10, NF6, NF10. Changes to the §5 types (everything not named stays):
+
+```ts
+export type AccessKind = "Always" | "OpeningHours" | "Other";
+export interface Access { kind: AccessKind; text: string | null }   // ST8
+
+export interface Location {   // + three fields
+  // …all R1 fields…
+  note: string | null;        // ST4 "Hinweis zum Aufstellort", plain text, may contain line breaks
+  access: Access | null;      // ST8; null when the editor chose nothing
+  photoUrl: string | null;    // ST6 site photo: ready-to-use URL built by the server (≤ 960 px wide, WebP), site-relative (/media/…)
+}
+
+export interface Machine {    // pictureUrl keeps its name; it now prefers the editor's uploaded photo (server-built URL, ≤ 960 px, WebP) over the Vendon URL text field
+  id: number; label: string; pictureUrl: string | null;
+}
+
+export interface InventoryItem {
+  productKey: string;         // NF6: replaces productId (Vendon stock_id). The folded cleaned name (§4.2 Fold) — stable, unique within the list, no Vendon id leaves the server
+  name: string; category: Category; availability: Availability; priceCents: number;
+  selections: number[];       // B7: slot numbers ("Wahlnummern") of every priced row in the group, distinct, ascending; [] when Vendon gives none
+}
+
+export interface SearchProduct { name: string; priceCents: number; availability: Availability }
+export interface SearchHit {  // B10: now with traffic light and price, sold-out included
+  machineId: number;
+  products: SearchProduct[];  // matches, sorted Available, Low, Unknown, SoldOut, then name; at most 5; Unknown when that machine's list is stale (same rule as the inventory route)
+}
+```
+
+| Route | Change |
+|---|---|
+| `GET /api/search?q=` | returns the `SearchHit` above; sold-out matches are included (Lastenheft B10 "alle Automaten mit passenden Produkten inkl. Ampel"); the frontend ranks machines with an available match first |
+| `GET /health/vendon` | **new** (NF10): `200` text `healthy` when the key is configured and every published machine has a poller entry not older than `settings.staleMinutes`; else `503` text `unhealthy`. Nothing else in the body |
+
+Content model additions (§5.1): `location` gains `note` (Hinweis zum Aufstellort) *Textarea*, `accessKind` (Zugang) *Dropdown* with values `always` / `openingHours` / `other` (labels `Rund um die Uhr (24/7)` · `Zu Öffnungszeiten` · `Sonstiges`), `accessText` (Zugang: Text) *Textstring*, `photo` (Foto) *Media Picker* (single image). `machine` gains `photo` (Foto) *Media Picker* (single image). All empty after the upgrade; no reseed (the seeder still skips). Wire mapping: `accessKind` `always` → `Always`, `openingHours` → `OpeningHours`, `other` → `Other`. Image URLs come from Umbraco's crop-URL builder (`GetCropUrl(width: 960, furtherOptions: "&format=webp")`), so they carry the HMAC signature Umbraco requires.
 
 ## 6. German UI copy — decided once, by the PM
 
@@ -616,6 +731,10 @@ Informal *du*. No exclamation marks except the hero and rows marked *owner's wor
 
 Inactive machines are never rendered. New strings not in this table are the PM's to add here first.
 
+**Rebuild: where each string lives (R1).** Keys whose text editors change in Umbraco (§5.1) are only **seed values** here; the live text is the backoffice's: html title / og:title, meta description, `hero.kicker`, `hero.logo.alt`, `slider.lead`, `slider.tail`, `slider.words`, `hero.lead`, `hero.cta.map`, `usp.title`, `usp.lead`, `usp.items`, `inside.title`, `inside.lead`, `machines.*.title`, `machines.*.lead`, `section.locations`, `section.locations.kicker`, `section.locations.lead`, `footer.claim`, the address in `footer.email`, `legal.imprint.*`, `legal.privacy.*` (§6.1). **Every other key** (aria labels, panel, search, geo, map, age gate, consent, stock, categories, `footer.imprint`/`privacy`/`consent`, `skipLink`, the `E-Mail:` prefix, `machines.alt`, `machines.status`, `slider.prev/next`, `inside.photoAlt`) lives in `frontend/app/utils/strings.ts`. New for R1: `notFound.title` `Diese Seite gibt's nicht.` · `notFound.link` `Zur Startseite`. Confirmed by the PM in T-R1 (2026-12-07), variants the port needed: `footer.emailPrefix` `E-Mail:` (split from `footer.email` because the address is editor text), `panel.titleLoading`, `panel.summaryOne`, `panel.photoAltNoLabel`, `search.countOne` (singular/loading forms of the existing alpha strings, same wording), `machines.status` `{i} von {n}: {title}` (n = slide count instead of the fixed 6). New for R-F2: `error.title` `Da ist gerade etwas schiefgelaufen. Versuch's gleich noch mal.` (error page for every status except 404, with `notFound.link`).
+
+**New for R2 (frontend strings file):** `access.always` `Rund um die Uhr geöffnet` · `access.openingHours` `Zu den Öffnungszeiten von {text}` (without text: `Zu den Öffnungszeiten des Geschäfts`) · `access.other` = the editor's `text` as is · `access.label` `Zugang` (visually hidden prefix for screen readers) · `location.photoAlt` `Foto vom Standort {place}` · `item.selection` `Nr. {list}` (list joined with `, `; shown next to the product name, e.g. `Nr. 12, 13`) · `item.selection.label` `Wahlnummer am Automaten` (`aria-label`/`title` of that badge) · `panel.chips.label` `Kategorie` (group label of the filter chips) · `panel.chips.all` `Alle`. In search rows, each matched product shows its traffic-light dot and word (`stock.*`) and its price.
+
 ### 6.1 Datenschutzerklärung (F43, owner 2026-12-06)
 
 Written by the PM from what the site actually does (§4.3 `LegalView.vue` bullet, Lastenheft L2/L6). **Not legal advice:** Lastenheft L2 has OMS's legal adviser approve the final text (PRÜFEN). Section 3 describes the **current public copy on GitHub Pages**; when the site moves to its own hosting (Strato, Pflichtenheft), section 3 is rewritten in the same change. Any new service (Analytics, forms, embeds) needs a new section here **before** it ships. **F44:** section 2 has two variants and section 7a exists only when `VITE_GA_MEASUREMENT_ID` is set; section numbers are computed from the rendered order, not stored. Rendering: `h1` as the page has, numbered `h2` per section, paragraphs, external URLs as links, `info@smokemkk.de` as `mailto:`.
@@ -658,32 +777,43 @@ Stand: Dezember 2026. Ändert sich die Website, zum Beispiel durch neue Dienste,
 
 ## 7. Verification — the PM's gate
 
-Runs once, by the PM, after both specialists have reported. A specialist's own build is useful but is not this.
+Runs once, by the PM, after both specialists have reported. A specialist's own build is useful but is not this. **R1 version** (the alpha's compose checklist is in tag `alpha-final`; compose returns to this list once WSL is installed).
 
-1. `docker compose up --build -d` → all three services healthy/running (`docker compose ps`).
-2. `curl -s http://localhost/health` → `ok`.
-3. `curl -s http://localhost/api/locations | jq length` → `24`; `jq '[.[].machines[]] | length'` → `39`.
-4. `curl -s http://localhost/api/machines/1/inventory | jq '.items | length'` → `9`; `updatedAt` non-null.
-5. `curl -i -X PUT -H "X-Api-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" -d '[{"productId":1,"quantity":0,"priceCents":1290}]' http://localhost/api/machines/1/inventory` → `204`; the inventory now has 1 item with quantity 0. Same call without key → `401`; with `productId: 999` → `400`.
-6. Browser at http://localhost: 18+ dialog appears; "Ja" closes it and it stays closed after reload; "Nein" shows the denial and blocks. With the flag cleared, `/impressum` loads without the dialog, and the dialog's legal links work in both states.
-7. Smoke intro dissolves on load (holds behind the 18+ dialog until "Ja"); absent under reduced motion. Hero: aurora backdrop, FlipWords cycling; with OS reduce-motion on, words render statically and inventory items appear without animation.
-8. Map: 24 locations as brand-coloured pins, overlapping sites grouped into count pins at the overview (Bad Orb = one `5x`; F23), hero tagline reads `39x`, no broken images, all inside the initial viewport; click a group → zooms until it splits; click a pin → map zooms until no other pin is within 40 px, panel shows name, address, Route, "Stand" and grouped items with the three stock states; pick a machine in the panel list → same; Schlüchtern shows the `Welcher Automat?` picker with five options, switching loads that machine's stock; Fulda shows no picker; `Alle Automaten` → back to the list and the overview.
-9. `docker compose down` then `docker compose up -d` → data persists (volume), seed adds no duplicate rows (`/api/locations | jq length` still `24`).
-10. 375 px width: hero, map, panel stack; no horizontal scroll; the map block is visible as soon as the section is reached; a one-finger swipe over the map scrolls the page until the map is tapped; a selection scrolls the map card under the header with the pin and the stock header on screen (F24). Keyboard: dialog buttons, markers, panel list and footer links reachable; Tab from the map offers `Karte überspringen`, Enter lands in the search field; focus visible.
-11. Console clean (no errors) on `/`, `/impressum`, `/datenschutz`; deep-link reload on `/impressum` works (nginx SPA fallback).
+1. `dotnet build backend -warnaserror` and `npm run build --prefix frontend` (incl. type-check) clean.
+2. `.\scripts\dev.ps1` on a **fresh** LocalDB database (`SmokeMkk` dropped first): Umbraco installs unattended, uSync imports, the seeder logs one run; `/umbraco` shows the tree of §5.1 with 24 locations and 39 machines.
+3. `curl http://localhost:5000/health` → `ok`; `/api/locations` → 24 entries, 39 machines in total, shapes byte-equal to §5 (compare against the alpha's JSON keys); after one poll pass `/api/machines/32/inventory` → items with `availability`, and the JSON of three machines contains no `amount`, `quantity` or other count; `/api/machines/999/inventory` → 404; `/api/search?q=elfbar` → ≥ 20 hits.
+4. `curl http://localhost:5174/` and `/impressum`: the HTML (view-source, no JS) contains the hero kicker, the 24 location names (list) and the Impressum text — server-rendered.
+5. Browser at 1280×800 and 375×812 against :5174: everything in the alpha's §9 checks F15–F50 that still applies — 24 pins with grouping, Schlüchtern picker with five coloured cards, traffic light words, `elfbar` search, filter `red`, geo nearest (emulated position), age gate (closed on legal pages), smoke intro, word slider and machine carousel every 4 s, footer order, no horizontal scroll, console clean. Network: before consent no request to Google; the browser never calls `/umbraco/delivery` and no response carries the Delivery API key.
+6. **Editing:** sign in to `http://localhost:5000/umbraco` with the local admin from `.env`; change `heroKicker` and the Impressum body, publish → both visible on :5174 within 60 s, in the SSR HTML too. Set `stockLowPercent` to 80 → after the next pass more rows read `nur noch wenige`. Set `gaMeasurementId` to `G-TEST123` → banner appears, still no Google request before `Alle akzeptieren`. Unpublish one machine → gone from `/api/locations` and its inventory → 404. Undo all edits.
+7. Restart Umbraco → no second tree, edits kept, the seeder logs that it skipped.
+8. `git grep -n "DELIVERY_API_KEY\|UMBRACO_ADMIN_PASSWORD"` shows names only, never values; `.env` untracked.
 
 ## 8. Prerequisites on this machine
 
-- **Docker Desktop 4.92 is installed** (per user, `%LOCALAPPDATA%/Programs/DockerDesktop`), but **WSL is not installed**, so its engine cannot start ("no virtualization"). Fix, as admin: `wsl --install`, then reboot — **user action**. A shell opened before the Docker install lacks it on PATH; open a new one. Everything up to `dotnet build` / `npm run build` works without it.
-- Present: Node 24, npm 11, .NET 10 SDK, git. `dotnet-ef` is a local tool in `backend/dotnet-tools.json`: run `dotnet tool restore` inside `backend/`, then `dotnet ef`.
-- **A Postgres server already listens on 127.0.0.1:5432 on this machine** (not ours). Never publish the compose `db` on host port 5432; use 5433 for local API development.
-- The `agent-skills` plugin loads on the next session start (enabled in `.claude/settings.json`); `ui-ux-pro-max` is already in `.claude/skills/`.
+- Present: Node 24, npm 11, .NET 10 SDK, git, **SQL Server LocalDB** (`MSSQLLocalDB`, SQL Server 2019 engine — supported by Umbraco 17) and `sqlcmd` (ODBC 17 tools). `dev.ps1` starts LocalDB with `sqllocaldb start MSSQLLocalDB`.
+- **Docker Desktop 4.92 is installed** but **WSL is not**, so its engine cannot start. Fix, as admin: `wsl --install`, then reboot — **user action**. Everything up to the dev run works without it; compose is untested until then.
+- `.env` (git-ignored) holds `DB_PASSWORD`, `VENDON_API_KEY`, `VENDON_BASE_URL`, `UMBRACO_ADMIN_NAME`, `UMBRACO_ADMIN_EMAIL`, `UMBRACO_ADMIN_PASSWORD` (local test admin, ≥ 10 chars), `DELIVERY_API_KEY`; `dev.ps1` generates the missing generated ones on first run. Names only in `.env.example`.
+- The `agent-skills` plugin loads on session start (enabled in `.claude/settings.json`); `ui-ux-pro-max` is in `.claude/skills/`.
+- Alpha leftovers on this machine: the local Postgres cluster in `.localdb/` (git-ignored) is no longer used; a system Postgres on 5432 is not ours.
 
 **Live server (recorded 2026-10-08, first documented deploy).** Ubuntu VM `31.70.83.196`, user `root`, key `secrets/private.ppk` (local, git-ignored), 0.8 GB RAM — no Docker (too small; compose stays the dev/CI path). Layout: published API in `/opt/smokemkk/api` (framework-dependent, .NET 10 runtime installed, no SDK), systemd `smokemkk-api.service` (user `smokemkk`, `EnvironmentFile=/etc/smokemkk.env` with `ConnectionStrings__Default`, `ASPNETCORE_URLS` = :8080, `VENDON_API_KEY`, `VENDON_BASE_URL`, `VENDON_POLL_SECONDS`), local PostgreSQL 18 (`smoke`), nginx serving `/var/www/smokemkk` with `/api/` → 127.0.0.1:8080, Let's Encrypt on `https://31-70-83-196.sslip.io`. Deploy = `.\scripts\deploy.ps1` (owner request, 2026-10-08): builds locally (`dotnet publish backend -c Release`, `npm run build --prefix frontend`) into the git-ignored `.deploy/`, `pscp`s both to `…/api.new` and `…/smokemkk.new`, stops the service, swaps the folders (previous kept as `.old` for rollback), starts, prints `/health`, `/api/locations`, the latest migration and the poller lines from the journal. `-SkipBuild` re-uploads the last build. The script never touches `/etc/smokemkk.env`; secrets are edited by hand on the server. Remote commands go over plink stdin because PowerShell 5.1 strips embedded quotes from native arguments.
 
 **Static copy on GitHub Pages (owner request, 2026-11-12).** The same SPA is also published as static files at `https://gabrieldickert.github.io/smoke-mkk-static-host/` (repo `gabrieldickert/smoke-mkk-static-host`, public, build output only, Pages serves its `main` root). It is a project site, so that build runs with Vite `--base /smoke-mkk-static-host/`; the router (`BASE_URL`) and every asset path (`/logo.webp`, `/fonts/…`, `index.html` links) follow the base without code changes. **The copy never calls the VM (owner, 2026-11-12): it carries a data snapshot.** At publish time the script reads `/api/locations` and every machine's `/api/machines/{id}/inventory` from a running Smoke MKK API (`-Source`, default `http://localhost:5000` = `.\scripts\dev.ps1`, which polls Vendon with the `.env` key; on 2026-11-12 the VM `31.70.83.196` served another project, CareFlow, so it is no source) and writes the bodies unchanged as files `api/locations` and `api/machines/{id}/inventory` into the output; `frontend/src/api.ts` prefixes every request with `import.meta.env.VITE_API_BASE` (empty by default → same-origin, the VM and dev builds are unchanged; the Pages build sets it to `/smoke-mkk-static-host`), so the app reads those files. Consequences: stock is frozen at publish time (the panel's `Stand` shows when — the §6 rule "never call the stock live" already covers it), refreshed by publishing again; product search has no file (a static host cannot answer a query) and fails quietly per F31, place search and the per-machine filter work. No CORS on the API (B11 dropped). Deep links use Pages' `404.html` fallback (a copy of `index.html`, served with status 404 — acceptable for the legal pages). Publish = `.\scripts\deploy-pages.ps1`: type-checks, `build-only` into the git-ignored `.deploy/pages` with that base (`frontend/dist` untouched), snapshot (any failed request aborts the publish), adds `404.html` and `.nojekyll`, force-pushes the output as one commit (the repo holds no history worth keeping). The VM keeps serving the live site; `deploy.ps1` is unchanged.
 
 ## 9. Tickets and ownership
+
+### 9.1 Rebuild tickets (R1 — port the alpha onto Umbraco + Nuxt)
+
+| ID | Owner | Scope (paths) | Done when | Depends on |
+|---|---|---|---|---|
+| **P0** | PM | tag `alpha-final`; this file (§1, §2 rebuild decisions, §4.0–4.4, §5.1, §6 string placement, §7, §8, §9.1, §10, §11); `CLAUDE.md`; `.claude/agents/smokemkk-backend.md`, `smokemkk-frontend.md`; `.claude/launch.json`; `.env.example`; `docker-compose.yml`; `scripts/dev.ps1`; `docs/PFLICHTENHEFT.md` committed as the requirement source | files written | — |
+| **R-B1** | smokemkk-backend | `backend/**` from scratch: delete the alpha files (`Db.cs`, `Seed.cs`, `Migrations/`, `dotnet-tools.json`, `SmokeMkk.Api.csproj`); new `SmokeMkk.Cms.csproj` (Umbraco.Cms 17.8.x, uSync 17.x, nothing else), `Program.cs`, `Vendon.cs` (ported, §4.2 "Rebuild"), `Seeder.cs`, `uSync/` (the §5.1 doc types, data types, element type; generated by running the site and exporting, then committed), `appsettings.json` (+ `appsettings.Development.json` with the LocalDB connection string `Server=(localdb)\\MSSQLLocalDB;Database=SmokeMkk;Integrated Security=true;TrustServerCertificate=true`, no secrets), `launchSettings.json` (:5000), `Dockerfile`, `.dockerignore`; `.gitignore` entries the project needs go into a `backend/.gitignore` (`umbraco/Data/`, `umbraco/Logs/`, `wwwroot/media/`, `umbraco/mediacache/`) | `dotnet build backend -warnaserror` clean; with `.env` loaded (`dev.ps1`) on a fresh `SmokeMkk` DB: unattended install, uSync import, seeder creates the §5.1 tree once (report the node counts), `CheckAvailability()` passes; `/health` ok; `/api/locations` 24 / 39 with §5 shapes; `/api/machines/32/inventory` live after one pass, no counts anywhere; `/api/search?q=elfbar` hits; threshold read from `settings`; unpublished machine → absent + 404; restart → seeder skips; Delivery API answers `content/item/` **only** with the key (401/404 without); the key and the admin password appear in no log line | P0 |
+| **R-F1** | smokemkk-frontend | `frontend/**` rebuilt as Nuxt 4 per §4.3 "Rebuild": delete `src/`, `index.html`, `nginx.conf`, `vite.config.ts`, the tsconfigs the scaffold replaces, `env.d.ts`; new `nuxt.config.ts`, `app/` (layout, three pages, error page, components ported from `src/components/` with behaviour unchanged, `utils/api.ts` §5 verbatim, `utils/strings.ts` §6, `analytics.ts`, `rotation.ts`, `smoke.ts`), `server/` (Delivery API util + content route under `/api/_content/`), `public/` kept, `package.json` per §4.3 deps, `Dockerfile`, `.dockerignore` — `ui-ux-pro-max` first | `npm run build --prefix frontend` clean incl. `nuxi typecheck`; against the running R-B1 backend at 1280×800 and 375×812: §7 items 4 and 5 pass; editing a `home` field in the backoffice shows on reload within 60 s; with the backend stopped the page still renders (fallback to §6 seed texts is **not** required — a clear error state for the map/list per §6 `map.loadError` is); `NUXT_DELIVERY_API_KEY` absent from the client bundle (`grep -r` over `.output/public`) | P0 (runs in parallel with R-B1; content shapes are §5.1) |
+| **T-R1** — **Done 2026-12-07** (fresh install: 68 nodes, 24/39; editing `heroKicker` via the Management API → SSR within 10–50 s; restart → seeder skipped; browser 1280×800 + 375×812; secrets names only. Not run: Impressum edit, threshold 80, GA test ID, unpublish — covered by R-B1/R-F1 reports, rerun with R2) | PM | §7 R1 run; commit | §7 all green | R-B1, R-F1 |
+| **R-B2** | smokemkk-backend | `backend/**` — §5.2: the four content-model fields + machine `photo` (uSync files updated and committed), `Location.note/access/photoUrl`, machine `pictureUrl` preferring the uploaded photo, `InventoryItem.productKey` + `selections` (read `selections[].selection` from Vendon; tolerate number or string JSON; non-numeric values dropped), search per §5.2, `/health/vendon`; extend `CheckAvailability()` or add one startup check that `Map` merges two rows of one product into one item with both selections ascending and a `productKey` equal to `Fold(name)` | `dotnet build -warnaserror` clean; running instance on :5000 restarted with the new build (existing DB upgrades by uSync import, no reseed, no data loss); `/api/locations` has the three new keys (null) and, after setting a note, access and a photo on one location through the Management API, shows them; Schlüchtern machine JSON: every item has `productKey` and `selections`, no `productId`; `?q=cola` returns products with `availability` and `priceCents`, sold-out included; `/health/vendon` 200 `healthy` after a pass, `503 unhealthy` with `staleMinutes` = 1 and `VENDON_POLL_SECONDS` = 600 after a minute (restore after) | T-R1 |
+| **R-F2** | smokemkk-frontend | `frontend/**` — `ui-ux-pro-max` first; mirror §5.2 in `api.ts`; detail view: site photo (like the F28 machine photo: reserved box, lazy, hidden on error) above the machine picker, note (muted, line breaks kept) and access line (clock icon + `access.*`) under the address; slot badge `item.selection` per row (only when `selections` is non-empty; does not push the price off its line); category chips (B9) in the detail view above the product filter: one `Alle` chip plus one chip per category present on that machine, multi-select toggle buttons (`aria-pressed`), combined with the text filter (AND), reset on machine switch, ≥ 44 px, visible focus; search rows: matched products with dot + word + price (§6 R2); `nuxt.config.ts` `routeRules['/**'].headers`: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`, `Permissions-Policy: geolocation=(self), camera=(), microphone=(), payment=()` (NF4; CSP and HSTS come with Caddy) | `npm run build` + `typecheck` clean; against R-B2 at 1280×800 and 375×812: Schlüchtern `Blau` shows `Nr. …` badges matching Vendon, chip `Drinks` shows only drinks, `Drinks` + `Snacks` both, plus filter `red` narrows further, `Alle` resets; a location with note/access/photo set shows all three, one without shows none and no gap; search `cola` lists dots + prices; response headers present on `/` (curl -I); no horizontal scroll; console clean | T-R1, §5.2 |
+
+### 9.2 Alpha tickets (history, done)
 
 | ID | Owner | Scope (paths) | Done when | Depends on |
 |---|---|---|---|---|
@@ -758,6 +888,19 @@ B1 and F1 run **in parallel** — disjoint paths, contract already fixed. The mi
 
 ## 10. Deliberately skipped — add when …
 
+**Rebuild (2026-12-07).** Dependencies allowed for R1 beyond the alpha's: `Umbraco.Cms`, `uSync` (backend), `nuxt` (frontend; it replaces vue, vue-router and vite as direct deps). Everything else below still needs a PM decision. Next tickets after R1, in Pflichtenheft order (each gets an §9.1 row when it starts):
+- Forms K1–K10 + mail queue (`OutboundMail` table, SMTP relay), spam protection K8, confirmation K7, job ads K4.
+- Product wishes + votes B12 (`Vote` table, `smk_vote` cookie — legal check open).
+- `product` and `category` doc types: product images B8, hiding global/per machine B11, category chips B9, the L5 content matrix (Vapes/Tabak/Rauchzubehör hidden until the matrix is approved), own product key instead of Vendon `stock_id` (NF6).
+- Slot numbers B7 (`selections[].selection`), site note + access hours + photo ST4/ST6/ST8, Vendon master-data sync ST7.
+- Roles Administrator/Redakteur, mandatory 2FA (TOTP), lockout, password rule A4; audit trail A5 (Umbraco built-in, configure + test); banner A3.
+- `/health/vendon`, Serilog file log NF11, Caddy + TLS + security headers NF4, Strato hosting, backups NF7, monitoring NF10, DNS/mail NF8, admin guide NF12.
+- Datenschutz section 3 (hosting) and 7a (GA) are editor text since R1: rewrite them in the backoffice when hosting moves to Strato or GA is switched on (legal check, L2).
+- Nuxt version of `deploy-pages.ps1` → only if a static preview is wanted again (`nuxi generate` + a data snapshot).
+- Accepted in R-B1 (PM, 2026-12-07): `Umbraco:CMS:Global:UseHttps=false` in dev and compose until Caddy terminates TLS (then forwarded headers + `true`); the imaging HMAC key is random per process unless `Umbraco__CMS__Imaging__HMACSecretKey` is set — set it in production (crop URLs stay stable across restarts); a `GermanAdmin` startup handler sets the unattended admin's backoffice language to `de-DE`.
+- Accepted in R-F1 (PM, 2026-12-07): `/api/locations`, `/api/search`, `/api/machines/**`, `/umbraco/**`, `/media/**` reach Umbraco through one Nitro server middleware (`server/middleware/proxy.ts`), not `routeRules` proxies (they kept the Delivery API reachable); the slide leads render on one line; the legal pages answer 502 while Umbraco is down (no seed fallback, as R-F1 allowed); the consent banner appears after hydration (it depends on the GA ID and localStorage). The Nuxt page cache serves an edit within ≤ 60 s.
+- Open for the owner: Umbraco telemetry (default "Detailed", a daily anonymous report to Umbraco HQ) → set to Minimal in the backoffice or name it in the Datenschutz text; `Umbraco:CMS:WebRouting:UmbracoApplicationUrl` per environment once the domain is live.
+
 - Watermelon blocks beyond visual reference → port one with motion-v when a specific block is wanted.
 - shadcn-vue → when forms/menus/tables appear (phase 2 admin, phase 3 shop).
 - Iconify → when more than a handful of icons are needed (Instagram is an inline SVG).
@@ -776,7 +919,7 @@ B1 and F1 run **in parallel** — disjoint paths, contract already fixed. The mi
 - WhatsApp icon in the header (draft) → when the owner gives the number and confirms it is for visitors; the link is `https://wa.me/<number>`.
 - Pinia / shared state → when a second view needs the machine list.
 - ~~Marker clustering → when > ~50 machines~~ → pulled into F23 (2026-09-26): five sites in one town overlapped at every reachable zoom; density was the trigger, not the count. Own minimal grouping in `MachineMap.vue`, no plugin; Leaflet.markercluster only if spiderfying is ever wanted.
-- Admin UI → not needed: stock, prices and names are edited in Vendon Cloud (B7 removed the PUT).
+- ~~Admin UI → not needed~~ → superseded 2026-12-07: the Umbraco backoffice is the admin (Lastenheft A1). Stock, prices and names stay in Vendon Cloud.
 - Tests beyond §7 → when the Vendon mapping grows a second rule; then one xUnit project with a recorded Vendon response.
 - Read-only scout/build worker agents (CareFlow has them) → when the tree is large enough that specialists wait on searches.
 - i18n → if English is ever requested.
@@ -784,6 +927,8 @@ B1 and F1 run **in parallel** — disjoint paths, contract already fixed. The mi
 - CI, TLS reverse proxy (Caddy in front of `web`, ~5 lines), pre-rendering for SEO → at deployment.
 
 ## 11. Roadmap (outline only)
+
+**Rebuild milestones (Pflichtenheft §9):** R1 port with editable texts (§9.1) → M1 design approved (already the designer's draft; written approval open) → M2 store finder with live traffic light on a test system (needs hosting + L5) → M3 forms and admin complete → M4 acceptance → M5 go-live. The phase table below is the alpha's outline; the shop (phase 3) gets its own Lastenheft.
 
 | Phase | Scope |
 |---|---|

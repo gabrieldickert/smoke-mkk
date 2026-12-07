@@ -1,43 +1,55 @@
+# docs/PLAN.md §4.4 (rebuild). Only web publishes a host port. Untested until WSL is installed (§8).
 services:
   db:
-    image: postgres:17-alpine
+    image: mcr.microsoft.com/mssql/server:2022-latest
     environment:
-      POSTGRES_USER: smoke
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-      POSTGRES_DB: smoke
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Express
+      MSSQL_SA_PASSWORD: ${DB_PASSWORD}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - mssql:/var/opt/mssql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U smoke -d smoke"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
     restart: unless-stopped
 
   api:
     build: ./backend
     environment:
-      ConnectionStrings__Default: Host=db;Database=smoke;Username=smoke;Password=${DB_PASSWORD}
+      ConnectionStrings__umbracoDbDSN: Server=db;Database=SmokeMkk;User Id=sa;Password=${DB_PASSWORD};TrustServerCertificate=true
+      ConnectionStrings__umbracoDbDSN_ProviderName: Microsoft.Data.SqlClient
+      # Plain HTTP inside compose until Caddy terminates TLS (§10); Umbraco 17 refuses backoffice sign-in over HTTP otherwise.
+      Umbraco__CMS__Global__UseHttps: "false"
+      UMBRACO_ADMIN_NAME: ${UMBRACO_ADMIN_NAME}
+      UMBRACO_ADMIN_EMAIL: ${UMBRACO_ADMIN_EMAIL}
+      UMBRACO_ADMIN_PASSWORD: ${UMBRACO_ADMIN_PASSWORD}
+      DELIVERY_API_KEY: ${DELIVERY_API_KEY}
       VENDON_API_KEY: ${VENDON_API_KEY}
       VENDON_BASE_URL: ${VENDON_BASE_URL:-https://cloud.vendon.net/rest/v1.9.0/}
       VENDON_POLL_SECONDS: ${VENDON_POLL_SECONDS:-60}
-      STOCK_LOW_PERCENT: ${STOCK_LOW_PERCENT:-45}
-      VENDON_STALE_MINUTES: ${VENDON_STALE_MINUTES:-30}
+    volumes:
+      - media:/app/wwwroot/media
+      - umbraco-data:/app/umbraco/Data
     depends_on:
       db:
         condition: service_healthy
     restart: unless-stopped
 
   web:
-    build:
-      context: ./frontend
-      args:
-        VITE_GA_MEASUREMENT_ID: ${VITE_GA_MEASUREMENT_ID:-}
+    build: ./frontend
+    environment:
+      NUXT_UMBRACO_URL: http://api:8080
+      NUXT_DELIVERY_API_KEY: ${DELIVERY_API_KEY}
     ports:
-      - "80:80"
+      - "80:3000"
     depends_on:
       - api
     restart: unless-stopped
 
 volumes:
-  pgdata: {}
+  mssql: {}
+  media: {}
+  umbraco-data: {}

@@ -1,13 +1,18 @@
+# Nuxt SSR (docs/PLAN.md §4.3 Rebuild, §4.4). The build stage compiles .output; the runtime stage
+# carries only .output (Nitro bundles its server dependencies) and reads NUXT_UMBRACO_URL and
+# NUXT_DELIVERY_API_KEY at start, so the key is never baked into an image layer.
 FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci
+# --ignore-scripts: postinstall (nuxi prepare) needs the sources; `nuxi build` prepares itself.
+RUN npm ci --ignore-scripts
 COPY . .
-# GA4 id for the consent banner (docs/PLAN.md §4.3 F44); empty = no analytics at all.
-ARG VITE_GA_MEASUREMENT_ID=
-ENV VITE_GA_MEASUREMENT_ID=$VITE_GA_MEASUREMENT_ID
 RUN npm run build
 
-FROM nginx:alpine
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /app/dist /usr/share/nginx/html
+FROM node:24-alpine
+WORKDIR /app
+ENV NODE_ENV=production PORT=3000
+COPY --from=build /app/.output ./.output
+USER node
+EXPOSE 3000
+CMD ["node", ".output/server/index.mjs"]

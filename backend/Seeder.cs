@@ -1,0 +1,247 @@
+using System.Text.RegularExpressions;
+using Umbraco.Cms.Core;
+using Umbraco.Cms.Core.Models;
+using Umbraco.Cms.Core.Events;
+using Umbraco.Cms.Core.Models.Blocks;
+using Umbraco.Cms.Core.Notifications;
+using Umbraco.Cms.Core.Serialization;
+using Umbraco.Cms.Core.Services;
+
+namespace SmokeMkk.Cms;
+
+// One-time content seed (docs/PLAN.md §4.2 "Rebuild", §5.1): creates and publishes the settings, home (+ two legal pages)
+// and locationList → location → machine tree from §3 and the §6 / §6.1 texts — only when no `location` exists, so editors'
+// changes survive every restart. Runs after uSync's startup import; missing doc types → Warning and skip (the next start
+// retries). Each root is created only when no node of its type exists, so a second run never adds a second tree.
+public static class Seeder
+{
+    const int SuperUser = -1;   // Umbraco's super user (Constants.Security.SuperUserId, obsolete as a name but the int APIs still take it)
+
+    public static void Run(IServiceProvider services)
+    {
+        var log = services.GetRequiredService<ILoggerFactory>().CreateLogger("SmokeMkk.Cms.Seeder");
+        if (services.GetRequiredService<IRuntimeState>().Level != RuntimeLevel.Run)
+        {
+            log.LogWarning("Seeder skipped: Umbraco is not running (install or upgrade pending).");
+            return;
+        }
+        var content = services.GetRequiredService<IContentService>();
+        var types = services.GetRequiredService<IContentTypeService>();
+        var json = services.GetRequiredService<IJsonSerializer>();
+
+        string[] aliases = ["settings", "home", "legalPage", "locationList", "location", "machine", "machineSlide"];
+        var missing = aliases.Where(a => types.Get(a) is null).ToList();
+        if (missing.Count > 0)
+        {
+            log.LogWarning("Seeder skipped: document types missing ({Missing}); is the uSync import done?", string.Join(", ", missing));
+            return;
+        }
+        var existing = content.Count("location");
+        if (existing > 0)
+        {
+            log.LogInformation("Seeder skipped: {Count} locations exist.", existing);
+            return;
+        }
+
+        var created = 0;
+        IContent Create(string name, string alias, IContent? parent, Action<IContent> fill)
+        {
+            var node = parent is null ? content.Create(name, Constants.System.Root, alias, SuperUser) : content.Create(name, parent, alias, SuperUser);
+            fill(node);
+            content.Save(node, SuperUser);
+            var result = content.Publish(node, ["*"], SuperUser);
+            if (!result.Success) throw new InvalidOperationException($"Seeder: publishing '{name}' failed: {result.Result}.");
+            created++;
+            return node;
+        }
+
+        // Root order is sort order: home first, so it owns the site's "/" (Delivery API content/item/).
+        if (content.Count("home") == 0)
+        {
+            var slideType = types.Get("machineSlide")!.Key;
+            var home = Create("Startseite", "home", null, n => Home(n, json, slideType));
+            Create("Impressum", "legalPage", home, n => { n.SetValue("heading", "Impressum"); n.SetValue("body", Imprint); });
+            Create("Datenschutz", "legalPage", home, n => { n.SetValue("heading", "Datenschutzerklärung"); n.SetValue("body", Privacy()); });
+        }
+        if (content.Count("settings") == 0)
+            Create("Einstellungen", "settings", null, n =>
+            {
+                n.SetValue("instagramUrl", "https://www.instagram.com/smoke.mkk");
+                n.SetValue("contactEmail", "info@smokemkk.de");
+                n.SetValue("footerClaim", "© {year} Smoke MKK - Vapes, Drinks, Snacks & More!");
+                n.SetValue("stockLowPercent", 45);
+                n.SetValue("staleMinutes", 30);
+                n.SetValue("ageGateEnabled", true);
+            });
+        var list = content.Count("locationList") == 0
+            ? Create("Standorte", "locationList", null, _ => { })
+            : content.GetRootContent().First(c => c.ContentType.Alias == "locationList");
+
+        var machines = 0;
+        foreach (var (slug, name, street, postalCode, city, lat, lng, mapsUrl, devices) in Sites)
+        {
+            var location = Create(name, "location", list, n =>
+            {
+                n.SetValue("slug", slug);
+                n.SetValue("street", street);
+                n.SetValue("postalCode", postalCode);
+                n.SetValue("city", city);
+                n.SetValue("lat", lat);
+                n.SetValue("lng", lng);
+                n.SetValue("googleMapsUrl", mapsUrl ?? "https://www.google.com/maps/search/?api=1&query=" + Uri.EscapeDataString($"{street}, {postalCode} {city}"));
+            });
+            foreach (var (number, label, vendonId) in devices)
+            {
+                Create(label == "" ? $"Automat {number}" : $"Automat {number} {label}", "machine", location, n =>
+                {
+                    n.SetValue("number", number);
+                    n.SetValue("label", label);
+                    n.SetValue("vendonId", vendonId);
+                    if (Photos.TryGetValue(number, out var url)) n.SetValue("pictureUrl", url);
+                });
+                machines++;
+            }
+        }
+        log.LogInformation("Seeder created {Created} nodes: {Locations} locations, {Machines} machines.", created, Sites.Length, machines);
+    }
+
+    // §6 seed values of the keys §5.1 maps onto `home` (owner's wording from the website draft).
+    static void Home(IContent n, IJsonSerializer json, Guid slideType)
+    {
+        n.SetValue("metaTitle", "Smoke MKK - Vapes, Drinks, Snacks & More!");
+        n.SetValue("metaDescription", "Vapes, Drinks und Snacks aus dem Automaten, rund um die Uhr. Alle Standorte zwischen Rodgau und Fulda, mit Bestand auf der Karte.");
+        n.SetValue("heroKicker", "Dein 24/7 Automat im Main-Kinzig-Kreis & Umgebung");
+        n.SetValue("heroLogoAlt", "Smoke MKK – 24/7 Premium Stuff");
+        n.SetValue("sliderLead", "Get your");
+        n.SetValue("sliderTail", "here!");
+        n.SetValue("sliderWords", "Snack\nVape\nDrink");   // repeatable textstrings are stored newline-separated
+        n.SetValue("heroLead", "Ob mitten in der Nacht oder einfach zwischendurch. Entdecke Snacks, Drinks & Mehr. Rund um die Uhr.");
+        n.SetValue("heroCta", "Automat finden");
+        n.SetValue("uspTitle", "24/7 Premium Stuff");
+        n.SetValue("uspLead", "Entdecke die Vielfalt in unseren Automaten");
+        n.SetValue("uspItems", "24/7 geöffnet\nGroße Auswahl\nRegional");
+        n.SetValue("insideTitle", "What’s inside?");
+        n.SetValue("insideLead", "Neugierig, was drin steckt?");
+        n.SetValue("locationsTitle", "Find your spot");
+        n.SetValue("locationsKicker", "Entdecke unsere Automaten-Standorte");
+        n.SetValue("locationsLead", "Such dir einen Automaten in deiner Nähe aus und schau, ob deine Lieblingssachen verfügbar sind!");
+
+        // §6 machines.*: one block per colour, carousel order. The two-line lead is one Textstring (lines joined by a space).
+        (string Color, string Title, string Lead)[] slides =
+        [
+            ("bunt", "Vapes, Snacks, Drinks & More", "Den bunten Automat findest du outdoor an verschiedenen Standorten"),
+            ("gruen", "Vapes & Tabakwaren", "Den grünen Automat findest du im Kiosk an verschiedenen Standorten"),
+            ("pink", "Vapes & More", "Den pinken Automat findest du im Kiosk an verschiedenen Standorten"),
+            ("blau", "Cool Drinks", "Den blauen Automat findest du im Kiosk an verschiedenen Standorten"),
+            ("gelb", "Yummy Snacks", "Den gelben Automat findest du im Kiosk an verschiedenen Standorten"),
+        ];
+        var keys = slides.Select(_ => Guid.NewGuid()).ToArray();
+        var value = new BlockListValue(keys.Select(k => new BlockListLayoutItem(k)))
+        {
+            ContentData = slides.Select((sl, i) => new BlockItemData(keys[i], slideType, "machineSlide")
+            {
+                Values =
+                [
+                    new BlockPropertyValue { Alias = "color", Value = json.Serialize(new[] { sl.Color }) },   // dropdown: a JSON string, as the backoffice stores it
+                    new BlockPropertyValue { Alias = "title", Value = sl.Title },
+                    new BlockPropertyValue { Alias = "lead", Value = sl.Lead },
+                ],
+            }).ToList(),
+            Expose = keys.Select(k => new BlockItemVariation(k, null, null)).ToList(),
+        };
+        n.SetValue("machineSlides", json.Serialize(value));
+    }
+
+    // §6 legal.imprint.*, in this order; nothing the Lastenheft does not give.
+    const string Imprint =
+        "<p>Angaben gemäß § 5 DDG</p>" +
+        "<address>OMS GmbH<br>Füllweinstraße 4<br>63619 Bad Orb</address>" +
+        "<h2>Kontakt</h2>" +
+        "<p>E-Mail: <a href=\"mailto:info@smokemkk.de\">info@smokemkk.de</a></p>" +
+        "<p>Smoke MKK ist eine Marke der OMS GmbH.</p>";
+
+    // §6.1 verbatim: the GA-unset variant of section 2, without section 7a, numbered as the alpha rendered it (1–10, 11 Stand).
+    // External URLs and the mail address become links (§6.1 "Rendering").
+    static string Privacy()
+    {
+        (string Title, string Body)[] sections =
+        [
+            ("Wer ist verantwortlich?", "OMS GmbH, Füllweinstraße 4, 63619 Bad Orb. E-Mail: info@smokemkk.de. Smoke MKK ist eine Marke der OMS GmbH."),
+            ("Das Wichtigste in Kürze", "Wir setzen keine Cookies, kein Tracking und keine Analyse-Tools ein, und du brauchst kein Konto. Daten, die beim Aufruf der Seite technisch anfallen, werden nur genutzt, um dir die Seite auszuliefern und sie sicher zu betreiben."),
+            ("Hosting und Server-Logdateien", "Diese Website liegt bei GitHub Pages, einem Dienst der GitHub Inc., 88 Colin P. Kelly Jr. Street, San Francisco, CA 94107, USA. Beim Aufruf verarbeitet GitHub deine IP-Adresse, Datum und Uhrzeit, die aufgerufene Seite, die zuvor besuchte Seite und Angaben zu Browser und Betriebssystem, um die Seite auszuliefern und Angriffe abzuwehren. Dabei können Daten in die USA übermittelt werden; GitHub stützt solche Übermittlungen nach eigenen Angaben auf das EU-US Data Privacy Framework und Standardvertragsklauseln. Rechtsgrundlage ist unser berechtigtes Interesse an einer sicheren, funktionierenden Website (Art. 6 Abs. 1 lit. f DSGVO). Mehr dazu: https://docs.github.com/de/site-policy/privacy-policies/github-general-privacy-statement"),
+            ("Karte (OpenStreetMap)", "Die Karte im Bereich „Find your spot“ lädt Kartenkacheln von Servern der OpenStreetMap Foundation, St John’s Innovation Centre, Cowley Road, Cambridge, CB4 0WS, Vereinigtes Königreich. Dabei erhält die OpenStreetMap Foundation deine IP-Adresse und Angaben zu deinem Browser. Für das Vereinigte Königreich gilt ein Angemessenheitsbeschluss der EU-Kommission. Rechtsgrundlage ist unser berechtigtes Interesse, dir die Standorte auf einer Karte zu zeigen (Art. 6 Abs. 1 lit. f DSGVO). Die Liste der Standorte neben der Karte funktioniert auch ohne sie. Mehr dazu: https://osmfoundation.org/wiki/Privacy_Policy"),
+            ("Dein Standort", "Wenn du den nächsten Automaten suchen lässt (zum Beispiel über „Automat finden“), fragt dein Browser, ob die Website deinen Standort verwenden darf. Nur wenn du zustimmst, wird er genutzt – ausschließlich in deinem Browser, um die nächstgelegenen Automaten zu markieren und zu sortieren. Dein Standort wird weder gespeichert noch an uns oder Dritte übertragen. Rechtsgrundlage ist deine Einwilligung (Art. 6 Abs. 1 lit. a DSGVO); du kannst sie jederzeit in den Einstellungen deines Browsers widerrufen."),
+            ("Altersabfrage", "Beim ersten Besuch fragen wir, ob du mindestens 18 Jahre alt bist. Bestätigst du das, speichern wir einen Eintrag („ageConfirmed“) im lokalen Speicher deines Browsers, damit die Frage nicht bei jedem Besuch wieder erscheint. Der Eintrag verlässt deinen Browser nicht; du kannst ihn jederzeit löschen, indem du die Websitedaten in deinem Browser löschst. Rechtsgrundlage ist § 25 Abs. 2 Nr. 2 TDDDG, weil der Eintrag für die von dir gewünschte Nutzung unbedingt erforderlich ist."),
+            ("Schriften", "Alle Schriften werden mit der Website selbst ausgeliefert. Es werden keine Schriften von Drittanbietern wie Google Fonts geladen."),
+            ("Links zu Instagram und Google Maps", "Die Seite enthält Links zu unserem Instagram-Profil und zur Routenplanung in Google Maps. Das sind einfache Links: Erst wenn du darauf klickst, wirst du zum jeweiligen Anbieter weitergeleitet, und erst dann erhält er Daten von dir. Für die Verarbeitung dort ist der Anbieter verantwortlich – für Instagram die Meta Platforms Ireland Ltd., für Google Maps die Google Ireland Ltd."),
+            ("Kontakt per E-Mail", "Wenn du uns eine E-Mail schreibst, verarbeiten wir deine E-Mail-Adresse und den Inhalt deiner Nachricht, um dein Anliegen zu bearbeiten. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO, wenn es um einen Vertrag oder eine Anfrage dazu geht, sonst unser berechtigtes Interesse an der Beantwortung (Art. 6 Abs. 1 lit. f DSGVO). Wir löschen die Daten, sobald sie nicht mehr nötig sind und keine gesetzlichen Aufbewahrungspflichten entgegenstehen."),
+            ("Deine Rechte", "Du hast das Recht auf Auskunft (Art. 15 DSGVO), Berichtigung (Art. 16), Löschung (Art. 17), Einschränkung der Verarbeitung (Art. 18) und Datenübertragbarkeit (Art. 20). Verarbeitungen auf Grundlage unseres berechtigten Interesses kannst du widersprechen (Art. 21). Eine Einwilligung kannst du jederzeit mit Wirkung für die Zukunft widerrufen. Schreib uns dazu an info@smokemkk.de. Außerdem kannst du dich bei einer Datenschutz-Aufsichtsbehörde beschweren, zum Beispiel beim Hessischen Beauftragten für Datenschutz und Informationsfreiheit: https://datenschutz.hessen.de"),
+            ("Stand", "Stand: Dezember 2026. Ändert sich die Website, zum Beispiel durch neue Dienste, passen wir diese Erklärung an."),
+        ];
+        return string.Concat(sections.Select((sec, i) => $"<h2>{i + 1}. {Escape(sec.Title)}</h2><p>{Links(sec.Body)}</p>"));
+
+        static string Links(string body) => string.Concat(Regex.Split(body, @"(https://\S+|info@smokemkk\.de)")
+            .Select(part => part.StartsWith("https://") ? $"<a href=\"{part}\" target=\"_blank\" rel=\"noopener\">{part}</a>"
+                : part == "info@smokemkk.de" ? $"<a href=\"mailto:{part}\">{part}</a>"
+                : Escape(part)));
+        // Only the markup-significant characters: umlauts and typographic quotes stay literal, so the text stays searchable.
+        static string Escape(string t) => t.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+    }
+
+    // docs/PLAN.md §3 "Machine photos": Vendon's picture_url_large, only these three machines have one.
+    static readonly Dictionary<int, string> Photos = new()
+    {
+        [2] = "https://cloud.vendon.net/images/vending_pic/337324_654cc6cbaa811_large.jpg",
+        [22] = "https://cloud.vendon.net/images/vending_pic/337325_65f2e6bfef3e5_large.jpg",
+        [35] = "https://cloud.vendon.net/images/vending_pic/396122_6781202fc424f_large.jpg",
+    };
+
+    // docs/PLAN.md §3: 24 sites with their machines (number, label — "" when alone —, Vendon Cloud API id). #7 burgjoss is
+    // not seeded. Google Maps: the Linktree short link for #5–#12, else (null) a search on the street address.
+    static readonly (string Slug, string Name, string Street, string PostalCode, string City, decimal Lat, decimal Lng, string? MapsUrl, (int Number, string Label, int VendonId)[] Machines)[] Sites =
+    [
+        ("fulda", "SMOKE Fulda", "Niesiger Str. 69", "36039", "Fulda", 50.56904m, 9.66508m, null, [(38, "", 396121)]),
+        ("weisskirchen", "SMOKE Weisskirchen", "Hoher Nickel 14", "63110", "Rodgau", 50.05631m, 8.88709m, null, [(22, "", 337325)]),
+        ("langenselbold", "SMOKE Langenselbold", "Steinweg 1A", "63505", "Langenselbold", 50.17617m, 9.04094m, null,
+            [(23, "Blau", 574652), (24, "Pink", 574645), (25, "Gelb", 574653), (26, "Grün", 574553)]),
+        ("schluechtern", "SMOKE Schlüchtern", "Krämerstraße 14A", "36381", "Schlüchtern", 50.34755m, 9.52710m, null,
+            [(28, "Pink", 574637), (29, "Gelb", 574555), (30, "Grün", 574648), (31, "Blau", 574659), (32, "Bunt", 578254)]),
+        ("bad-orb", "SMOKE Bad Orb Jahnstraße", "Jahnstraße 33", "63619", "Bad Orb", 50.22030m, 9.35482m, "https://goo.gl/maps/xXyGLJiPCcnzB36h9", [(7, "", 574647)]),
+        ("jossgrund", "SMOKE Jossgrund", "Burgstraße 15", "63637", "Jossgrund (Burgjoß)", 50.20363m, 9.48257m, "https://goo.gl/maps/xX4skQTj9qrPxpgu8",
+            [(15, "Bunt", 574650), (16, "Grün", 520743)]),
+        ("waechtersbach", "SMOKE Wächtersbach", "Poststraße 33", "63607", "Wächtersbach", 50.25546m, 9.29360m, "https://goo.gl/maps/r33J2pLgynRgCQ8K8",
+            [(2, "Grün", 337324), (3, "Bunt", 574646)]),
+        ("rothenbergen", "SMOKE Rothenbergen", "Alte Dorfstraße 2A", "63584", "Gründau", 50.19871m, 9.10919m, "https://maps.app.goo.gl/4w2qC9V7qHrYzuxk9", [(27, "", 574581)]),
+        ("hesseldorf", "SMOKE Hesseldorf", "Brachttalstraße 18", "63607", "Wächtersbach", 50.27203m, 9.30658m, "https://goo.gl/maps/AxoLgpYdEnATwhj67", [(1, "", 574641)]),
+        ("hellstein", "SMOKE Hellstein", "Sandwerkstraße 2", "63636", "Brachttal", 50.32064m, 9.29995m, "https://maps.app.goo.gl/z3jF2pLDndePZfL87", [(6, "", 574603)]),
+        ("lauterbach", "SMOKE Lauterbach", "Marktplatz 7", "36341", "Lauterbach", 50.63638m, 9.39617m, "https://maps.app.goo.gl/9j1BeUM7qcCZ44b67",
+            [(34, "Gelb", 574658), (35, "Pink", 396122), (36, "Grün", 574651), (37, "Blau", 574644)]),
+        ("bad-orb-kanalstrasse", "SMOKE Bad Orb Kanalstraße", "Kanalstraße 37", "63619", "Bad Orb", 50.22502m, 9.34829m, null,
+            [(9, "Blau", 574654), (10, "Pink", 574633), (11, "Grün", 574655)]),
+        ("bad-orb-martinusstrasse", "SMOKE Bad Orb Martinusstraße", "Martinusstraße 14", "63619", "Bad Orb", 50.23148m, 9.34326m, null, [(8, "", 574649)]),
+        ("bad-orb-frankfurter-strasse", "SMOKE Bad Orb Frankfurter Straße", "Frankfurter Straße 4", "63619", "Bad Orb", 50.22887m, 9.34495m, null, [(12, "", 576113)]),
+        ("bad-orb-wuerzburger-strasse", "SMOKE Bad Orb Würzburger Straße", "Würzburger Straße 51", "63619", "Bad Orb", 50.22133m, 9.35580m, null, [(13, "", 577852)]),
+        ("neuenschmidten", "SMOKE Neuenschmidten", "Birsteiner Straße 55", "63636", "Brachttal", 50.31426m, 9.29194m, null, [(5, "", 554489)]),
+        ("spielberg", "SMOKE Spielberg", "Schulwaldstraße 2", "63636", "Brachttal", 50.30785m, 9.26896m, null, [(4, "", 542301)]),
+        ("lettgenbrunn", "SMOKE Lettgenbrunn", "Hindenburgstraße 7", "63637", "Jossgrund", 50.17620m, 9.39456m, null,
+            [(17, "Halfway House", 552712), (18, "Driving Range", 552711)]),
+        ("mernes", "SMOKE Mernes", "Orber Weg 35", "63628", "Bad Soden-Salmünster", 50.23579m, 9.46929m, null, [(14, "", 549886)]),
+        ("neuberg", "SMOKE Neuberg", "Siedlung 2A", "63543", "Neuberg", 50.19158m, 8.99060m, null, [(21, "", 396123)]),
+        ("steinau", "SMOKE Steinau", "Leipziger Straße 85", "36396", "Steinau an der Straße", 50.31905m, 9.47210m, null, [(33, "", 574656)]),
+        ("kempfenbrunn", "SMOKE Kempfenbrunn", "Würzburger Straße 26", "63639", "Flörsbachtal", 50.11118m, 9.44013m, null, [(19, "", 577262)]),
+        ("alsfeld", "SMOKE Alsfeld", "Enggasse 7", "36304", "Alsfeld", 50.75151m, 9.27258m, null, [(39, "", 574657)]),
+        ("lohr", "SMOKE Lohr", "Willi-Bleicher-Straße 1", "97816", "Lohr a. Main", 50.00629m, 9.57408m, null, [(20, "", 574613)]),
+    ];
+}
+
+// docs/PLAN.md §4.2 "Rebuild": German backoffice. Global:DefaultUILanguage covers new users; the unattended install creates
+// the admin in English, so this sets it once, right after the install — a language the admin picks later is kept.
+public class GermanAdmin(IUserService users) : INotificationAsyncHandler<UnattendedInstallNotification>
+{
+    public async Task HandleAsync(UnattendedInstallNotification notification, CancellationToken cancellationToken)
+    {
+        if (await users.GetAsync(Constants.Security.SuperUserKey) is not { } admin) return;
+        admin.Language = "de-DE";
+        users.Save(admin);
+    }
+}

@@ -1,0 +1,527 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Corporate identity fonts (docs/PLAN.md §4.3 "Corporate identity", F34), self-hosted: no request
+   to any font host. Latin subset (covers German, €, ·, –). Files from the npm packages
+   @fontsource/anton and @fontsource-variable/figtree (copied, not installed). OFL texts next to
+   them: /fonts/OFL-Anton.txt, /fonts/OFL-Figtree.txt.
+   Anton: headings only, one weight (400): the `heading` utility below turns off faux bold.
+   Figtree (variable 300–900) stands in for Proxima Nova until the owner has a self-hostable web
+   licence: then swap this one @font-face (§10).
+   Modak (F36, §4.3 "Website draft"): the CI's decorative face, only for the footer's decorative
+   words; from @fontsource/modak (npm pack, copied, not installed), OFL text in /fonts/OFL-Modak.txt.
+   Not preloaded: it is decorative and far below the fold. */
+@font-face {
+  font-family: "Anton";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/fonts/anton-latin-400.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Figtree";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 900;
+  src: url("/fonts/figtree-latin-wght.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Modak";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/fonts/modak-latin-400.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/*
+ * Inspira "Other TailwindCSS Kit" token block. The only place colours live.
+ * :root keeps Inspira's light values (never shown: <html class="dark"> is permanent).
+ * .dark carries the owner's corporate identity (CI sheet 2026-11-30, docs/PLAN.md §4.3
+ * "Corporate identity", F34). Fixed by the CI: Dark Purple #12101E, Dark Blue #161A31,
+ * Blue #262E63, Off White #EDECEC; logo gradient Light Blue #6D88C2 → Purple #655C9F →
+ * Pink #C4518F → Yellow #F0BB4A. Derived here (ui-ux-pro-max color-dark-mode,
+ * color-accessible-pairs): card, muted text, map tint, marker fills.
+ * Website draft (F36, docs/PLAN.md §4.3 "Website draft", owner 2026-12-06): page #12182A (was
+ * Dark Purple), boxes #142034, header/footer bar #0E0F18, hero gradient #1B1A26 → #1A2040 →
+ * #1C2244, the footer's decorative Modak words #191824.
+ * Contrast (WCAG, re-measured F36): foreground/background 15.0:1, foreground/card 13.9:1,
+ * foreground/bar 16.2:1, foreground/hero bottom 13.1:1; muted-foreground/background 7.1:1,
+ * /card 6.6:1, /bar 7.7:1, /Blue 5.1:1; secondary (Light Blue)/card 4.6:1, /background 5.0:1;
+ * Pink/background 4.1:1, /bar 4.5:1, /hero top 4.0:1, /card 3.8:1 (all large text or non-text
+ * only); Off White on a Pink fill 3.6:1 and dark purple on a Pink fill 4.4:1 (large text only:
+ * the hero CTA is Extrabold ≥ 22 px, the Kontakt pill Anton ≥ 24 px).
+ * success/card 9.5:1, warning/card 9.9:1, destructive-foreground/card 6.2:1.
+ * Pink as text: large only (≥ 24 px Anton / ≥ 18.66 px bold), on background, bar or the hero,
+ * never on card or Blue. Purple (--logo-purple) never carries text.
+ */
+:root {
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.141 0.005 285.823);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.141 0.005 285.823);
+  --primary: oklch(0.21 0.006 285.885);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.967 0.001 286.375);
+  --secondary-foreground: oklch(0.21 0.006 285.885);
+  --muted: oklch(0.967 0.001 286.375);
+  --muted-foreground: oklch(0.552 0.016 285.938);
+  --accent: oklch(0.967 0.001 286.375);
+  --accent-foreground: oklch(0.21 0.006 285.885);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.577 0.245 27.325);
+  --border: oklch(0.92 0.004 286.32);
+  --input: oklch(0.92 0.004 286.32);
+  --ring: oklch(0.705 0.015 286.067);
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.141 0.005 285.823);
+}
+
+.dark {
+  /* CI base */
+  --background: #12182a; /* the draft's page (F36; was Dark Purple #12101E) */
+  --foreground: #edecec; /* Off White */
+  --card: #142034; /* the draft's boxes (F36; was #1B1D30) */
+  --card-foreground: #edecec;
+  --card-edge: rgb(237 236 236 / 0.1); /* Off White at 10 %: the boxes' 1 px edge */
+  --popover: #142034;
+  --bar: #0e0f18; /* header and footer (F36) */
+  --hero-top: #1b1a26; /* hero gradient (F36) */
+  --hero-mid: #1a2040;
+  --hero-bottom: #1c2244;
+  --decor: #191824; /* the footer's decorative Modak words: deliberately faint, aria-hidden */
+  --speck: #865bad; /* the slider's decorative specks, sampled from the draft (a lighter Purple) */
+  /* What's-inside carousel (F37, §4.3 "Website draft" 5): kiosk colours from the CI sheet for the
+     machine slides (leads ≥ 3:1 at their large size on the page: green 7.8:1, yellow 14.0:1; the
+     blue lead uses --logo-blue, 5.0:1, the kiosk blue is the frame only, 3.6:1 non-text), the
+     faint wordmark silhouette, and the dark glass the screen icons sit on. */
+  --kiosk-green: #61c232;
+  --kiosk-blue: #476ebf;
+  --kiosk-yellow: #ebed2b;
+  --wordmark: #131f34;
+  --machine-glass: rgb(10 10 12 / 0.92);
+  --popover-foreground: #edecec;
+  /* CI logo gradient */
+  --logo-blue: #6d88c2;
+  --logo-purple: #655c9f;
+  --logo-pink: #c4518f;
+  --logo-yellow: #f0bb4a;
+  --primary: var(--logo-pink);
+  --primary-foreground: #12101e; /* 4.4:1 (Off White would be 3.6:1): large text only */
+  --secondary: var(--logo-blue);
+  --secondary-foreground: #12101e;
+  --muted: #262e63; /* Blue: hover and skeleton fills */
+  --muted-foreground: #a4a4aa; /* Off White at 65 % over --card */
+  --accent: var(--logo-yellow);
+  --accent-foreground: #12101e;
+  --destructive: #ef4444;
+  --destructive-foreground: #fb7185;
+  --border: #262e63; /* Blue */
+  --input: #262e63;
+  --ring: var(--logo-pink); /* 4.4:1 on background, 3.9:1 on card (non-text ≥ 3:1) */
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --glow: rgb(196 81 143 / 0.45); /* Pink: map tooltips, age gate */
+  --map-tint: #262e63; /* Blue, mix-blend-mode: color over the grey tiles */
+  /* Map pins on the lighter map (F18 rules, F34 colours): deep fills ≥ 3:1 against the blue-grey
+     land (measured values in the .map-brand comment below); the bright CI hue is in the glow. */
+  --marker: #262e63; /* Blue */
+  --marker-selected: #6b2b4e; /* Pink, darkened until ≥ 3:1 on the land */
+  --marker-glow: color-mix(in srgb, var(--logo-blue) 80%, transparent);
+  --marker-selected-glow: color-mix(in srgb, var(--logo-pink) 80%, transparent);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-glow: var(--glow);
+  --color-marker: var(--marker);
+  --color-marker-selected: var(--marker-selected);
+  --color-edge: var(--card-edge);
+  --color-bar: var(--bar);
+  --color-decor: var(--decor);
+  --color-speck: var(--speck);
+  --color-kiosk-green: var(--kiosk-green);
+  --color-kiosk-blue: var(--kiosk-blue);
+  --color-kiosk-yellow: var(--kiosk-yellow);
+  --color-wordmark: var(--wordmark);
+  --color-logo-blue: var(--logo-blue);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  /* CI boxes and cards (map card, inventory panel, age gate): rounded-card */
+  --radius-card: 45px;
+
+  --font-sans: "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: "Anton", "Arial Narrow", Impact, ui-sans-serif, sans-serif;
+  --font-decor: "Modak", "Arial Black", ui-sans-serif, sans-serif;
+}
+
+/* CI headings: Anton, uppercase, Off White (colour from the context). Anton has one weight, so
+   no faux bold; its caps are already condensed, so no negative tracking. */
+@utility heading {
+  font-family: var(--font-heading);
+  font-weight: 400;
+  font-synthesis: none;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+}
+/* CI kickers and small labels: body font Extrabold, uppercase, wide tracking. Pink only at large
+   sizes on the page background (§4.3 contrast rule); in cards they take secondary or muted. */
+@utility kicker {
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  /* Body weight 400, not the CI's Light (300): thin strokes on a dark ground lose legibility
+     (ui-ux-pro-max weight-hierarchy, color-dark-mode). Page backdrop: the draft's flat #12182A
+     (F36; the CI gradient and the aurora are gone). */
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-ring;
+  }
+}
+
+html {
+  color-scheme: light dark;
+}
+/* Sticky header height (App.vue h-16 / lg:h-[5.375rem], F36: the draft's 86 px bar on desktop).
+   Every scroll target keeps clear of it: #main (the skip link is a plain anchor, the browser jumps
+   natively) and HomeView's scroll-mt; router.ts measures the header itself. */
+:root {
+  --header-h: 4rem;
+}
+@media (min-width: 64rem) {
+  :root {
+    --header-h: 5.375rem;
+  }
+}
+#main {
+  scroll-margin-top: var(--header-h);
+}
+html.dark {
+  color-scheme: dark;
+}
+html.light {
+  color-scheme: light;
+}
+
+/* Hero backdrop (F36, the draft's vertical gradient). */
+.hero-backdrop {
+  background: linear-gradient(180deg, var(--hero-top), var(--hero-mid) 70%, var(--hero-bottom));
+}
+
+/* Leaflet: lighter map in the brand palette (docs/PLAN.md §4.3 "Lighter map", F18), OSM tiles
+   recoloured in CSS only. Markers are L.divIcon (MachineMap.vue).
+   No invert: OSM's white streets stay the lightest lines. Brightness before contrast, so the
+   light land and the white streets are pulled down together and then spread apart, not clipped.
+   Measured with the F34 Blue tint (1280×800, zoom 10 and 12): land #898eae (fields #a5aaca),
+   streets #b3b8d8, dark labels ≈ 5.9:1 on the land, so the card reads as a mid-tone blue-grey
+   surface, not a white hole. Pins on the land #898eae: --marker 3.96:1, --marker-selected 3.15:1
+   (non-text ≥ 3:1); Off White stroke and the CI-hue glow carry the brand colour. */
+.leaflet-container {
+  background: var(--background); /* no grey flash while tiles load */
+  font-family: inherit;
+}
+.map-brand .leaflet-tile-pane {
+  filter: grayscale(1) brightness(0.7) contrast(1.5);
+}
+/* Brand tint between the tile pane (z 200) and the overlay/marker panes (z 400/600).
+   Lives inside .leaflet-map-pane (its own stacking context), so it blends with tiles only and
+   never covers markers, popups or controls. Oversized so panning never reveals an edge.
+   `color` keeps the tiles' luminance (street/label contrast) and takes the CI Blue's hue; at 0.6
+   it stays a muted blue-grey that sits with the Dark Blue page instead of a saturated blue. */
+.map-brand .leaflet-map-pane::before {
+  content: "";
+  position: absolute;
+  top: -50000px;
+  left: -50000px;
+  width: 100000px;
+  height: 100000px;
+  z-index: 250;
+  pointer-events: none;
+  background: var(--map-tint);
+  mix-blend-mode: color;
+  opacity: 0.6;
+}
+/* Map focus ring. The container's own outline cannot be seen: outside, the rounded overflow-hidden
+   wrapper in HomeView clips it; inset, Leaflet's z-indexed panes (400+) paint over it. So the
+   wrapper draws the site's standard ring (base :focus-visible above) while the map has focus. */
+.leaflet-container:focus-visible {
+  outline: none;
+}
+:has(> .leaflet-container:focus-visible) {
+  @apply outline-2 outline-offset-2 outline-ring;
+}
+/* The map card has the CI's 45 px corners (HomeView): the controls sit inset so no corner clips
+   them, the attribution as a pill. A control box's outer corner at (x, y) from the card corner is
+   inside the arc when hypot(45 − x, 45 − y) ≤ 45. */
+.map-brand .leaflet-top.leaflet-left {
+  top: 8px;
+  left: 8px;
+}
+.map-brand .leaflet-control-attribution {
+  margin: 0 22px 12px 0 !important;
+  padding: 2px 10px;
+  border-radius: 9999px;
+}
+/* Solid card behind the attribution: with the old 90 % the light land shone through and the Light
+   Blue links fell to 4.1:1. Solid (F36 card #142034): text 6.6:1, links 4.6:1. */
+.leaflet-container .leaflet-control-attribution {
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+.leaflet-container .leaflet-control-attribution a {
+  color: var(--secondary);
+}
+/* Zoom buttons as one pill (CI: buttons fully rounded). */
+.leaflet-bar {
+  border-color: var(--border) !important;
+  border-radius: 9999px !important;
+  overflow: hidden;
+}
+.leaflet-bar a,
+.leaflet-bar a:hover,
+.leaflet-bar a:focus {
+  background: var(--card);
+  color: var(--foreground);
+  border-color: var(--border);
+}
+/* :focus too: leaflet.css gives it #f4f4f4, which left the light glyph unreadable. */
+.leaflet-bar a:hover,
+.leaflet-bar a:focus {
+  background: var(--muted);
+}
+/* Touch: 44 px zoom buttons (leaflet.css sets 30 px; ui-ux-pro-max touch-target-size). */
+.leaflet-touch .leaflet-bar a {
+  width: 44px;
+  height: 44px;
+  line-height: 44px;
+}
+/* Marker name tooltips (MachineMap bindTooltip), token colours instead of Leaflet's white box.
+   foreground/card 13.4:1. */
+.leaflet-container .leaflet-tooltip {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 0.875rem;
+  font-weight: 600;
+  box-shadow: 0 0 16px var(--glow);
+}
+.leaflet-container .leaflet-tooltip-top::before {
+  border-top-color: var(--border);
+}
+/* Pin tooltip sub-lines (F23): a single pin's street + house number (§6 map.pinAddress), a group's
+   member names one per line (§6 map.cluster), smaller and muted. muted-foreground/card 6.4:1. */
+.leaflet-container .leaflet-tooltip .tip-line {
+  display: block;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+/* Group tooltip: Leaflet's nowrap would put five long names on one line; wrap within 16rem. */
+.leaflet-container .leaflet-tooltip.group-tip {
+  width: max-content;
+  max-width: 16rem;
+  white-space: normal;
+}
+.machine-marker {
+  background: transparent;
+  border: 0;
+}
+/* Visitor position (MachineMap placeYou): hover shows "Dein Standort", nothing to click. */
+.you-marker {
+  background: transparent;
+  border: 0;
+  display: grid;
+  place-items: center;
+  cursor: default;
+}
+/* Keyboard focus on a pin. --ring (Pink) is too close to the land's luminance (F18 rule), so the
+   pin ring is --background (dark on the light land); the site-wide ring stays Pink everywhere else. */
+.machine-marker:focus-visible {
+  outline: 2px solid var(--background);
+  outline-offset: 2px;
+  border-radius: 9999px;
+}
+.machine-marker .marker-dot {
+  transition: transform 150ms ease-out;
+}
+.machine-marker:hover .marker-dot {
+  transform: scale(1.25);
+}
+
+/* Marker drop-in (docs/PLAN.md §4.3). Animates the divIcon's INNER wrapper only.
+   ui-ux-pro-max "Stagger List / Standard": 300–450 ms, back-out overshoot. */
+.marker-wait {
+  opacity: 0;
+}
+.marker-drop {
+  animation: marker-drop 450ms cubic-bezier(0.34, 1.56, 0.64, 1) var(--drop-delay, 0ms) both;
+}
+.marker-drop::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 9999px;
+  border: 2px solid var(--marker);
+  pointer-events: none;
+  animation: marker-ring 600ms ease-out calc(var(--drop-delay, 0ms) + 380ms) both;
+}
+@keyframes marker-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-28px) scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes marker-ring {
+  from {
+    opacity: 0.9;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+
+/* Smoke intro (SmokeIntro.vue, docs/PLAN.md §4.3): while the smoke is up it is the age gate's
+   backdrop, so the dialog's own backdrop (bg-background/90 + blur) turns into a light veil that lets
+   it read through. No backdrop blur here: re-blurring an animated canvas every frame is slow on
+   phones. The dialog card keeps its surface and contrast. Unlayered, so it beats the utilities. */
+html:has(.smoke-intro) .age-gate::backdrop {
+  background: color-mix(in srgb, var(--background) 35%, transparent);
+  backdrop-filter: none;
+}
+/* SSR (R-F1): the smoke cover is in the server HTML, so the page is never seen uncovered before the
+   intro runs. Failsafe for a script that never starts (blocked, failed to load): the cover fades
+   out by itself after 8 s. SmokeIntro adds .smoke-live on mount and takes over from there. */
+.smoke-intro:not(.smoke-live) {
+  animation: smoke-failsafe 600ms ease-out 8s forwards;
+}
+@keyframes smoke-failsafe {
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+/* Route change fade (App.vue <Transition name="fade" mode="out-in">). */
+.fade-enter-active {
+  transition: opacity 200ms ease-out;
+}
+.fade-leave-active {
+  transition: opacity 200ms ease-in;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+/* Slide transition of the word slider and the machine carousel (docs/PLAN.md §4.3 "Website draft"
+   3 and 5; rotation.ts sets the classes and --slide-dir = 1 forwards, -1 back). The items share one
+   grid cell inside an overflow-x: clip box, so nothing shifts: the new item slides in from the side
+   of travel while the old one slides out the other side, 400 ms ease-out, transform only. The
+   resting state needs no animation (.slide-out ends hidden on its own), so under reduced motion
+   (animation: none below) the swap is instant. */
+.slide-idle,
+.slide-out {
+  visibility: hidden;
+}
+.slide-in {
+  animation: slide-in 400ms ease-out;
+}
+.slide-out {
+  animation: slide-out 400ms ease-out;
+}
+@keyframes slide-in {
+  from {
+    transform: translateX(calc(var(--slide-dir, 1) * 100%));
+  }
+}
+@keyframes slide-out {
+  from {
+    visibility: visible;
+    transform: none;
+  }
+  to {
+    visibility: visible;
+    transform: translateX(calc(var(--slide-dir, 1) * -100%));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* markers appear at once: no drop, no ring (animation: none below) */
+  .marker-wait {
+    opacity: 1;
+  }
+  .marker-drop::after {
+    display: none;
+  }
+  .fade-enter-active,
+  .fade-leave-active {
+    transition: none;
+  }
+  /* SSR (R-F1): the server cannot know the preference, so it renders the smoke cover and the
+     reveals' start state; this hides the cover and shows the content before any script runs. The
+     layout then unmounts the smoke in the browser. */
+  .smoke-intro,
+  .scroll-smoke {
+    display: none;
+  }
+  .reveal {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

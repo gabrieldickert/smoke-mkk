@@ -1,2 +1,9 @@
 bin/
 obj/
+.vs/
+umbraco/Data/
+umbraco/Logs/
+umbraco/mediacache/
+wwwroot/media/
+appsettings.Development.json
+appsettings.Local.json

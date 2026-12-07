@@ -4,9 +4,11 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.EntityFrameworkCore;
 
-namespace SmokeMkk.Api;
+namespace SmokeMkk.Cms;
+
+// Declaration order is the display and sort order of inventory items (docs/PLAN.md §4.2, §5); Other = no keyword matched.
+public enum Category { Vape, Tobacco, Accessory, Drink, Snack, Other }
 
 // Vendon's `GET machine/{id}/products` — only the fields docs/PLAN.md §4.2 reads; everything else is ignored.
 record VendonProducts([property: JsonPropertyName("result")] List<VendonProduct>? Result);
@@ -23,14 +25,16 @@ record VendonSelection([property: JsonPropertyName("price")] decimal? Price);   
 // Unknown (B13, "Stale stock"): set per request by the inventory route when the list is older than VENDON_STALE_MINUTES.
 public enum Availability { Available, Low, SoldOut, Unknown }
 
-// docs/PLAN.md §4.2 "Vendon poll" (B8). One loop for the whole fleet: every `interval`, fetch each active machine's stock
+// docs/PLAN.md §4.2 "Vendon poll" (B8). One loop for the whole fleet: every `interval`, fetch each published machine's stock
 // list from Vendon sequentially and replace its entry in `stock`; the inventory route answers from that dictionary.
+// Rebuild (R-B1): each pass reads the published `machine` nodes and the `settings` threshold from Umbraco's published
+// cache, so an editor's change acts on the next pass.
 // A failed fetch keeps the previous entry (stale beats empty); a failed pass never stops the loop.
 // The key lives only in the named client's Authorization header (Program.cs): never logged, never in a URL.
 // ponytail: 39 calls per pass around the clock; turn VENDON_POLL_SECONDS up if Vendon's quota complains, or fall back to
 // the B7 on-demand proxy (git history, commit "B7").
-class VendonPoller(IServiceScopeFactory scopes, IHttpClientFactory http, ILogger<VendonPoller> log, TimeSpan interval,
-    int lowPercent, ConcurrentDictionary<int, InventoryDto> stock) : BackgroundService
+class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPoller> log, TimeSpan interval,
+    ConcurrentDictionary<int, InventoryDto> stock) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -57,12 +61,13 @@ class VendonPoller(IServiceScopeFactory scopes, IHttpClientFactory http, ILogger
     async Task PassAsync(CancellationToken ct)
     {
         var watch = Stopwatch.StartNew();
-        var machines = await ActiveMachinesAsync(ct);
+        var machines = site.Machines().Select(m => (m.Number, m.VendonId)).Distinct().OrderBy(m => m.Number).ToList();
+        var lowPercent = site.LowPercent();
         var client = http.CreateClient("vendon");
         var fetched = 0;
         foreach (var (id, vendonId) in machines)
         {
-            var items = await FetchAsync(client, id, vendonId, ct);
+            var items = await FetchAsync(client, id, vendonId, lowPercent, ct);
             if (items is null) continue;
             stock[id] = new InventoryDto(id, items.Count == 0 ? null : DateTime.UtcNow, items);
             fetched++;
@@ -70,16 +75,8 @@ class VendonPoller(IServiceScopeFactory scopes, IHttpClientFactory http, ILogger
         log.LogInformation("Vendon pass done: {Fetched}/{Machines} machines in {Elapsed:F1} s.", fetched, machines.Count, watch.Elapsed.TotalSeconds);
     }
 
-    async Task<List<(int Id, int VendonId)>> ActiveMachinesAsync(CancellationToken ct)
-    {
-        using var scope = scopes.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDb>();
-        var rows = await db.Machines.Where(m => m.IsActive).OrderBy(m => m.Id).Select(m => new { m.Id, m.VendonId }).ToListAsync(ct);
-        return rows.Select(m => (m.Id, m.VendonId)).ToList();
-    }
-
     // null = this fetch failed (already logged); the caller keeps the previous entry.
-    async Task<List<InventoryItemDto>?> FetchAsync(HttpClient client, int id, int vendonId, CancellationToken ct)
+    async Task<List<InventoryItemDto>?> FetchAsync(HttpClient client, int id, int vendonId, int lowPercent, CancellationToken ct)
     {
         try
         {
@@ -128,19 +125,18 @@ static class Vendon
 
     // docs/PLAN.md §4.2 "Stock traffic light" (B12), in this order: nothing left → SoldOut; capacity unknown → Available;
     // at or below `percent` of capacity → Low (integer maths, exactly at the threshold is Low); else Available (overstock too).
-    // ponytail: the threshold is an env var (STOCK_LOW_PERCENT), not an admin field; the admin field comes with the
-    // rebuild (Pflichtenheft B3).
+    // The threshold is the `settings` node's `stockLowPercent` since the rebuild (Pflichtenheft B3), read once per pass.
     public static Availability Availability(int stock, int capacity, int percent) =>
-        stock <= 0 ? Api.Availability.SoldOut
-        : capacity <= 0 ? Api.Availability.Available
-        : (long)stock * 100 <= (long)capacity * percent ? Api.Availability.Low
-        : Api.Availability.Available;
+        stock <= 0 ? Cms.Availability.SoldOut
+        : capacity <= 0 ? Cms.Availability.Available
+        : (long)stock * 100 <= (long)capacity * percent ? Cms.Availability.Low
+        : Cms.Availability.Available;
 
-    // STOCK_LOW_PERCENT: integer 1–99; unset, unparsable or out of range → 45.
-    public static int LowPercent(string? raw) => int.TryParse(raw, out var p) && p is >= 1 and <= 99 ? p : 45;
+    // settings.stockLowPercent: integer 1–99; empty or out of range → 45.
+    public static int LowPercent(int? p) => p is >= 1 and <= 99 ? p.Value : 45;
 
-    // VENDON_STALE_MINUTES (B13): integer 1–1440; unset, unparsable or out of range → 30.
-    public static int StaleMinutes(string? raw) => int.TryParse(raw, out var m) && m is >= 1 and <= 1440 ? m : 30;
+    // settings.staleMinutes (B13): integer 1–1440; empty or out of range → 30.
+    public static int StaleMinutes(int? m) => m is >= 1 and <= 1440 ? m.Value : 30;
 
     // The Lastenheft's cases (B2/B3) at the default 45 %, checked once at startup — the one runnable check, no test
     // project (docs/PLAN.md §10). A mismatch throws, so a broken rule never serves a page.
@@ -148,12 +144,12 @@ static class Vendon
     {
         (string Case, Availability Actual, Availability Expected)[] cases =
         [
-            ("max 10 / stock 4", Availability(4, 10, 45), Api.Availability.Low),
-            ("max 10 / stock 0", Availability(0, 10, 45), Api.Availability.SoldOut),
-            ("max 10 / stock 5", Availability(5, 10, 45), Api.Availability.Available),
-            ("max 20 / stock 9", Availability(9, 20, 45), Api.Availability.Low),
-            ("max 10+10 / stock 3+5", Map([Row(1, 3, 10), Row(2, 5, 10)], 45)[0].Availability, Api.Availability.Low),
-            ("no max / stock 3", Map([Row(1, 3, null)], 45)[0].Availability, Api.Availability.Available),
+            ("max 10 / stock 4", Availability(4, 10, 45), Cms.Availability.Low),
+            ("max 10 / stock 0", Availability(0, 10, 45), Cms.Availability.SoldOut),
+            ("max 10 / stock 5", Availability(5, 10, 45), Cms.Availability.Available),
+            ("max 20 / stock 9", Availability(9, 20, 45), Cms.Availability.Low),
+            ("max 10+10 / stock 3+5", Map([Row(1, 3, 10), Row(2, 5, 10)], 45)[0].Availability, Cms.Availability.Low),
+            ("no max / stock 3", Map([Row(1, 3, null)], 45)[0].Availability, Cms.Availability.Available),
         ];
         var failed = cases.Where(c => c.Actual != c.Expected).Select(c => $"{c.Case}: {c.Actual}, expected {c.Expected}").ToList();
         if (failed.Count > 0) throw new InvalidOperationException("Stock traffic light check failed: " + string.Join("; ", failed));
