@@ -1,0 +1,40 @@
+# docs/PLAN.md §4.4 "Caddy in front" (R-D1; Pflichtenheft NF4, NF8, NF10). The only service with host ports.
+# SITE_DOMAIN = the bare domain (smokemkk.de). Default localhost: Caddy's own local CA instead of Let's Encrypt.
+# Let's Encrypt, renewal and HTTP→HTTPS are Caddy defaults; certificates live on the caddy-data volume.
+
+(headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(self), camera=(), microphone=(), payment=(), usb=()"
+		-Server
+	}
+}
+
+# NF8: bare domain → www, 301.
+{$SITE_DOMAIN:localhost} {
+	import headers
+	redir https://www.{$SITE_DOMAIN:localhost}{uri} permanent
+}
+
+www.{$SITE_DOMAIN:localhost} {
+	import headers
+	encode zstd gzip
+
+	# The backoffice brings its own scripts; it gets no CSP (PLAN §4.4).
+	# ponytail: 'unsafe-inline' scripts for Nuxt's inline config script and gtag; per-request nonce if a strict CSP is asked for.
+	@site not path /umbraco /umbraco/*
+	header @site Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org https://*.google-analytics.com https://*.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
+	# NF10: the external monitor reads these straight from Umbraco.
+	@health path /health /health/*
+	handle @health {
+		reverse_proxy api:8080
+	}
+
+	# Everything else is Nuxt; it forwards the §5 routes, /umbraco and /media to Umbraco itself.
+	handle {
+		reverse_proxy web:3000
+	}
+}

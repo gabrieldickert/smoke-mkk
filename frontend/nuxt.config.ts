@@ -22,10 +22,13 @@ export default defineNuxtConfig({
   css: ['leaflet/dist/leaflet.css', '~/assets/main.css'],
   vite: { plugins: [tailwindcss()] },
 
-  // Server-only (never in `public`): NUXT_UMBRACO_URL, NUXT_DELIVERY_API_KEY.
+  // Server-only (never in `public`): NUXT_UMBRACO_URL, NUXT_DELIVERY_API_KEY, NUXT_TRUST_PROXY.
+  // trustProxy: take client IP and scheme from X-Forwarded-* (server/middleware/proxy.ts, §4.4
+  // "Caddy in front"); set only in compose, behind Caddy.
   runtimeConfig: {
     umbracoUrl: 'http://localhost:5000',
     deliveryApiKey: '',
+    trustProxy: false,
   },
 
   // NF4 security headers on every response (R-F2). CSP and HSTS come with Caddy (docs/PLAN.md §10).
