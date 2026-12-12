@@ -58,22 +58,22 @@ Do not run two PM sessions against the same working tree; they share no context 
 ```
 backend/     Umbraco 17 site — Program.cs (§5 routes), Vendon.cs (poller), Mail.cs (form mail queue), Seeder.cs, uSync/ (doc types), appsettings*.json, Dockerfile
 frontend/    Nuxt 4 — nuxt.config.ts, app/{app.vue,layouts,pages,components,assets,utils}, server/ (Delivery API reads), public/, Dockerfile
-scripts/     dev.ps1 (LocalDB + Umbraco :5000 + Nuxt :5174, no Docker); deploy*.ps1 are alpha tools (retired)
+scripts/     dev.ps1 (LocalDB + Umbraco :5000 + Nuxt :5190, no Docker); deploy*.ps1 are alpha tools (retired)
 docs/        PLAN.md (constitution), PFLICHTENHEFT.md (approved requirements, German) — later ADRs as docs/ADR-00N-topic.md
 docker-compose.yml   db (SQL Server 2022 Express) · api (Umbraco, :8080 internal) · web (Nuxt, :80 published)
 .env.example         names only — copy to .env, never commit .env
 .claude/agents/      smokemkk-pm.md, smokemkk-backend.md, smokemkk-frontend.md
 .claude/skills/      ui-ux-pro-max (project skill)
 .claude/settings.json  plugins: claude-seo, agent-skills
-.claude/launch.json  web-dev (Nuxt :5174), api-dev (Umbraco :5000) for the browser preview
+.claude/launch.json  web-dev (Nuxt :5190), api-dev (Umbraco :5000) for the browser preview
 ```
 
 ## 4. Commands
 
 ```powershell
-.\scripts\dev.ps1                      # LocalDB + Umbraco (http://localhost:5000, backoffice /umbraco) + Nuxt (http://localhost:5174); -Stop to stop
+.\scripts\dev.ps1                      # LocalDB + Umbraco (http://localhost:5000, backoffice /umbraco) + Nuxt (http://localhost:5190); -Stop to stop
 docker compose up --build -d          # the whole stack → http://localhost (needs WSL, see below)
-npm run dev --prefix frontend -- --port 5174   # Nuxt alone, proxies /api, /umbraco, /media → :5000
+npm run dev --prefix frontend -- --port 5190   # Nuxt alone, proxies /api, /umbraco, /media → :5000
 npm run build --prefix frontend       # Nuxt production build
 npm run typecheck --prefix frontend   # nuxi typecheck
 dotnet build backend -warnaserror

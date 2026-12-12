@@ -49,12 +49,22 @@ export interface HomeContent {
   sections: HomeSection[]
 }
 
+// §5.10 (R-F8): one editor link of the header/footer menu (settings, Multi URL Picker). href is a
+// site path without trailing slash (`/faq`) or an http(s)/mailto URL; newTab = target `_blank`.
+export interface NavLink {
+  title: string
+  href: string
+  newTab: boolean
+}
+
 export interface SettingsContent {
   instagramUrl: string
   contactEmail: string
   footerClaim: string
   gaMeasurementId: string
   ageGateEnabled: boolean
+  headerLinks: NavLink[] // max 3 (backoffice), between Standorte and Kontakt
+  footerLinks: NavLink[] // max 10, after Impressum/Datenschutz
 }
 
 export interface LegalContent {
@@ -78,6 +88,20 @@ export interface FormPageContent {
   formKind: FormPageKind
   metaDescription: string
 }
+
+// §5.10 contentPage (R-F8): an editor page under the Startseite. heading = node name; metaTitle ""
+// means the page builds `{heading} – Smoke MKK` itself.
+export interface ContentPageContent {
+  heading: string
+  body: string // rich text markup (trusted editors), rendered with v-html
+  metaTitle: string
+  metaDescription: string
+}
+
+// §5.10: GET /api/_content/page/{slug} answers by the node's type; any other type is 404.
+export type PageContent =
+  | ({ contentType: 'formPage' } & FormPageContent)
+  | ({ contentType: 'contentPage' } & ContentPageContent)
 
 // §5.4 job: a published job whose `active` toggle is on. `id` is the node key (GUID), the
 // ApplicationForm.jobId the backend checks.

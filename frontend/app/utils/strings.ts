@@ -13,6 +13,7 @@ export const strings = {
   'header.contact': 'Kontakt',
   'header.instagram': 'Instagram',
   'header.locations': 'Standorte',
+  'header.menu': 'Menü', // §5.10 (R-F8): aria-label of the small-screen menu button for the editor header links
   'slider.prev': 'Vorheriges Produkt',
   'slider.next': 'Nächstes Produkt',
   'inside.photoAlt': 'Automat mit verdecktem Inhalt und einem leuchtenden Fragezeichen',
@@ -98,10 +99,8 @@ export const strings = {
   'notFound.link': 'Zur Startseite',
   'error.title': "Da ist gerade etwas schiefgelaufen. Versuch's gleich noch mal.", // every status but 404 (R-F2)
 
-  // §6 "New for R4" (forms, R-F4). Nav: footer links after Impressum/Datenschutz; header.contact → /kontakt.
-  'footer.partner': 'Standortpartner werden',
-  'footer.wholesale': 'Großhandel',
-  'footer.jobs': 'Karriere',
+  // §6 "New for R4" (forms, R-F4). header.contact → /kontakt. The R4 footer links to the form pages are
+  // editor links since §5.10 (settings.footerLinks), so their footer.* keys are gone.
   'jobs.empty': 'Gerade ist keine Stelle offen. Eine Initiativbewerbung kannst du uns trotzdem schicken.',
   // Field labels (§6 R4 "Field labels", also the `Feld:` labels in the backend's mail). §6 names no
   // keys for them; `field.*` is the frontend's key naming, the texts are verbatim.

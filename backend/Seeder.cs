@@ -35,9 +35,9 @@ public static class Seeder
         }
         var content = services.GetRequiredService<IContentService>();
         var types = services.GetRequiredService<IContentTypeService>();
-        Site(content, types, services.GetRequiredService<IJsonSerializer>(), log);
+        var freshSettings = Site(content, types, services.GetRequiredService<IJsonSerializer>(), log);
         Catalog(content, types, log);
-        Forms(content, types, log);
+        Forms(content, types, log, freshSettings);
         await EditorGroup(services.GetRequiredService<IUserGroupService>(), services.GetRequiredService<IShortStringHelper>(), log);
     }
 
@@ -81,7 +81,9 @@ public static class Seeder
     // database too: the four form pages under home (guard: no formPage exists), the jobList container (guard: no jobList
     // exists; no seed job), and the four confirmation texts on settings (each written only while empty). Node names give the
     // routes /standortpartner/, /grosshandel/ (ß → ss), /kontakt/, /karriere/; the heading carries the §6 page.* title.
-    static void Forms(IContentService content, IContentTypeService types, ILogger log)
+    // §5.10 (R-B13): on a fresh install only (settings created by this run, freshSettings), settings.footerLinks gets the
+    // partner, wholesale and careers pages as content links without a title; an existing settings node is never touched.
+    static void Forms(IContentService content, IContentTypeService types, ILogger log, bool freshSettings)
     {
         string[] aliases = ["formPage", "jobList", "job", "home", "settings"];
         var missing = aliases.Where(a => types.Get(a) is null).ToList();
@@ -92,15 +94,17 @@ public static class Seeder
         }
         var created = 0;
         var roots = content.GetRootContent().ToList();
+        var footer = new List<IContent>();
         if (content.Count("formPage") == 0 && roots.FirstOrDefault(c => c.ContentType.Alias == "home") is { } home)
             foreach (var (name, kind, heading, intro) in FormPages)
             {
-                Create(content, name, "formPage", home, n =>
+                var page = Create(content, name, "formPage", home, n =>
                 {
                     n.SetValue("heading", heading);
                     n.SetValue("intro", $"<p>{intro}</p>");
                     n.SetValue("formKind", JsonSerializer.Serialize(new[] { kind }));   // dropdown: a JSON array, as the backoffice stores it
                 });
+                if (kind != "contact") footer.Add(page);   // Kontakt is the header pill, not a footer entry
                 created++;
             }
         if (content.Count("jobList") == 0) { Create(content, "Stellen", "jobList", null, _ => { }); created++; }
@@ -111,13 +115,18 @@ public static class Seeder
             var republish = settings.Published && !settings.Edited;   // read before SetValue: an editor's pending draft stays a draft
             foreach (var alias in new[] { "confirmPartner", "confirmWholesale", "confirmContact", "confirmApplication" })
                 if (string.IsNullOrWhiteSpace(settings.GetValue<string>(alias))) { settings.SetValue(alias, global::Forms.ConfirmSeed); filled++; }
+            if (freshSettings && footer.Count > 0)   // Multi URL Picker value as the backoffice stores it: [{"udi":"umb://document/…"}]
+            {
+                settings.SetValue("footerLinks", JsonSerializer.Serialize(footer.Select(p => new { udi = Udi.Create(Constants.UdiEntityType.Document, p.Key).ToString() })));
+                filled++;
+            }
             if (filled > 0)
             {
                 content.Save(settings, SuperUser);
                 if (republish) content.Publish(settings, ["*"], SuperUser);
             }
         }
-        if (created + filled > 0) log.LogInformation("Forms seed: {Created} nodes created, {Filled} confirmation texts written.", created, filled);
+        if (created + filled > 0) log.LogInformation("Forms seed: {Created} nodes created, {Filled} settings values written (confirmation texts, footerLinks).", created, filled);
         else log.LogInformation("Forms seed skipped: form pages, jobList and confirmation texts exist.");
     }
 
@@ -176,20 +185,21 @@ public static class Seeder
         log.LogInformation("Catalog seed created {Created} nodes: categoryList, {Categories} categories, productList, bannerList.", created, Vendon.CategoryNames.Length);
     }
 
-    static void Site(IContentService content, IContentTypeService types, IJsonSerializer json, ILogger log)
+    // Returns true when this run created the settings node (fresh install), so Forms may fill its footerLinks once.
+    static bool Site(IContentService content, IContentTypeService types, IJsonSerializer json, ILogger log)
     {
         string[] aliases = ["settings", "home", "legalPage", "locationList", "location", "machine", "machineSlide", .. HomeSections.ElementTypes];
         var missing = aliases.Where(a => types.Get(a) is null).ToList();
         if (missing.Count > 0)
         {
             log.LogWarning("Seeder skipped: document types missing ({Missing}); is the uSync import done?", string.Join(", ", missing));
-            return;
+            return false;
         }
         var existing = content.Count("location");
         if (existing > 0)
         {
             log.LogInformation("Seeder skipped: {Count} locations exist.", existing);
-            return;
+            return false;
         }
 
         var created = 0;
@@ -206,7 +216,8 @@ public static class Seeder
             Create("Impressum", "legalPage", home, n => { n.SetValue("heading", "Impressum"); n.SetValue("body", Imprint); });
             Create("Datenschutz", "legalPage", home, n => { n.SetValue("heading", "Datenschutzerklärung"); n.SetValue("body", Privacy()); });
         }
-        if (content.Count("settings") == 0)
+        var freshSettings = content.Count("settings") == 0;
+        if (freshSettings)
             Create("Einstellungen", "settings", null, n =>
             {
                 n.SetValue("instagramUrl", "https://www.instagram.com/smoke.mkk");
@@ -246,6 +257,7 @@ public static class Seeder
             }
         }
         log.LogInformation("Seeder created {Created} nodes: {Locations} locations, {Machines} machines.", created, Sites.Length, machines);
+        return freshSettings;
     }
 
     // §6 seed values of the keys §5.1 maps onto `home` (owner's wording from the website draft). §5.6 (R-B7): everything but

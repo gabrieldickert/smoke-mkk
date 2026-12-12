@@ -76,7 +76,7 @@ live in `app/components/ui/` and may be edited there), git commits.
   §6 must render; do not ship a mock server or fixtures to work around it.
   Run against the real Umbraco on :5000 when it is up (`.\scripts\dev.ps1`).
 - **Verify in the browser before reporting.** `preview_start` the `web-dev`
-  config from `.claude/launch.json` (port 5174). Look at `/`, `/impressum`,
+  config from `.claude/launch.json` (port 5190). Look at `/`, `/impressum`,
   `/datenschutz` at **1280×800 and 375×812** (`resize_window`), check
   `read_console_messages` for errors, and reload `/impressum` directly. Then
   `npm run build` and `npx nuxi typecheck` clean. A screenshot is the most useful

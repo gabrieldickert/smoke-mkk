@@ -119,7 +119,7 @@ builder.Services.AddRateLimiter(o =>
 // fronts web, Nuxt forwards Caddy's client IP (Caddy sets X-Forwarded-For, Nuxt passes its peer = Caddy on) — then either
 // let Nuxt forward the header it got from Caddy and set ForwardLimit 2 with Caddy as a known proxy, or pin KnownProxies to
 // the web container's address.
-// R-FX1: Nuxt also sends host and proto so the backoffice's OpenIddict redirect_uri matches the browser's address (:5174/umbraco failed with "redirect_uri is not valid for this host").
+// R-FX1: Nuxt also sends host and proto so the backoffice's OpenIddict redirect_uri matches the browser's address (:5190/umbraco failed with "redirect_uri is not valid for this host").
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
 {
     o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedHost | ForwardedHeaders.XForwardedProto;
@@ -746,11 +746,11 @@ class PreviewUrls(IConfiguration config, Microsoft.Extensions.Options.IOptionsMo
             new Umbraco.Cms.Core.Routing.UrlInfo(url: url, provider: Alias, culture: culture, message: null, isExternal: true));
     }
 
-    // §5.5 path by document type. legalPage/formPage sit under home, whose own segment Umbraco hides, so their Nuxt route is
+    // §5.5/§5.10 path by document type. legalPage/formPage/contentPage sit under home, whose own segment Umbraco hides, so their Nuxt route is
     // /{segment}/; the segment comes from the draft (works for a page never published). job → the application form page.
     string Path(IContent content, string? culture) => content.ContentType.Alias switch
     {
-        "legalPage" or "formPage" => Segment(content, culture),
+        "legalPage" or "formPage" or "contentPage" => Segment(content, culture),
         "job" => ApplicationPage() is { } page ? Segment(page, culture) : "/",
         _ => "/",   // home, settings, banner, location, machine, product, category, the list containers
     };

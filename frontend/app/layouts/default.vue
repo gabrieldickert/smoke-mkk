@@ -2,8 +2,9 @@
 // The alpha's App.vue (docs/PLAN.md §4.3 "Rebuild"): skip link, header, <main>, footer, smoke,
 // age gate, consent banner. Instagram, contact address, footer claim, GA id and the age-gate switch
 // come from the `settings` node (§5.1); the rest of the copy from utils/strings.ts.
+import { onClickOutside } from '@vueuse/core'
 import { useReducedMotion } from 'motion-v'
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { gaId, initAnalytics, openConsent } from '~/utils/analytics'
 import { strings as S } from '~/utils/strings'
@@ -22,6 +23,9 @@ const instagram = computed(() => settings.value?.instagramUrl || null)
 const email = computed(() => settings.value?.contactEmail || null)
 // §5.5: no analytics while previewing — GA counts as unset (no banner, no gtag, track() no-ops).
 const GA_ID = computed(() => (previewActive.value ? null : gaId(settings.value?.gaMeasurementId)))
+// §5.10 (R-F8): the editor's header/footer links (settings, Multi URL Picker), in editor order.
+const headerLinks = computed(() => settings.value?.headerLinks ?? [])
+const footerLinks = computed(() => settings.value?.footerLinks ?? [])
 // Unknown settings (Umbraco unreachable) keep the 18+ question on: the safe default.
 const ageGate = computed(() => settings.value?.ageGateEnabled ?? true)
 
@@ -50,6 +54,20 @@ onMounted(() => {
   if (!motionOk.value) smoke.value = false
   initAnalytics(GA_ID.value)
 })
+
+// §5.10 small-screen menu (native <details>): closes on navigation, on Escape (focus back on its
+// button) and on a click outside, which <details> does not do by itself.
+const menu = ref<HTMLDetailsElement | null>(null)
+const closeMenu = () => {
+  if (menu.value) menu.value.open = false
+}
+watch(() => route.fullPath, closeMenu)
+onClickOutside(menu, closeMenu)
+function menuKey(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !menu.value?.open) return
+  closeMenu()
+  menu.value.querySelector('summary')?.focus()
+}
 
 const scrollBehavior = (): ScrollBehavior => (reduceMotion.value ? 'auto' : 'smooth')
 
@@ -84,7 +102,14 @@ function toTop(e: MouseEvent) {
          large-text rule for 4.4:1). WhatsApp waits for the owner's number (§10). Below sm one row
          cannot hold all five: Instagram (also in the footer) and Home (the wordmark goes to the same
          place) start at sm, and the paddings tighten below 375 px so wordmark + Standorte + Kontakt
-         fit at 320 px. Hover: a Pink underline, so the text stays Off White at every size. -->
+         fit at 320 px. Hover: a Pink underline, so the text stays Off White at every size.
+         §5.10 (R-F8): the editor's headerLinks (max 3) sit between Standorte and Kontakt in the
+         same style, inline from xl; below xl (three editor titles of unknown length do not fit next
+         to the wordmark) they go into a native <details> menu button (header.menu) in the same
+         place. Below sm the 24 px Kontakt pill leaves no room for Standorte and the menu button
+         side by side (measured at 375 px), so while there are editor links Standorte moves into the
+         menu as its first entry there. NuxtLink sets aria-current="page" on the current page; the editor links show it as
+         a lasting Pink underline. -->
     <header class="sticky top-0 z-[1200] bg-bar">
       <div
         class="mx-auto flex h-16 max-w-[90rem] items-center justify-between gap-2 px-2 min-[375px]:px-4 lg:h-[5.375rem] lg:px-[clamp(1rem,4vw,3.5rem)]"
@@ -122,9 +147,62 @@ function toTop(e: MouseEvent) {
             </svg>
           </a>
           <NuxtLink to="/" class="nav-link hidden sm:inline-flex" @click="toTop">{{ S['header.home'] }}</NuxtLink>
-          <NuxtLink :to="{ path: '/', hash: '#standorte' }" class="nav-link inline-flex" @click="toLocations">{{
-            S['header.locations']
-          }}</NuxtLink>
+          <NuxtLink
+            :to="{ path: '/', hash: '#standorte' }"
+            class="nav-link"
+            :class="headerLinks.length ? 'hidden sm:inline-flex' : 'inline-flex'"
+            @click="toLocations"
+            >{{ S['header.locations'] }}</NuxtLink
+          >
+          <NuxtLink
+            v-for="(l, i) in headerLinks"
+            :key="`h-${i}`"
+            :to="l.href"
+            :target="l.newTab ? '_blank' : undefined"
+            :rel="l.newTab ? 'noopener noreferrer' : undefined"
+            class="nav-link nav-editor hidden xl:inline-flex"
+            >{{ l.title }}</NuxtLink
+          >
+          <details v-if="headerLinks.length" ref="menu" class="group relative xl:hidden" @keydown="menuKey">
+            <summary
+              :aria-label="S['header.menu']"
+              class="grid size-11 cursor-pointer list-none place-items-center rounded-full text-foreground transition-colors duration-200 hover:text-secondary group-open:bg-muted [&::-webkit-details-marker]:hidden"
+            >
+              <svg
+                class="size-6"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <path class="group-open:hidden" d="M4 7h16M4 12h16M4 17h16" />
+                <path class="hidden group-open:block" d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </summary>
+            <ul
+              class="absolute top-[calc(100%+0.625rem)] right-0 z-10 flex w-max max-w-[calc(100vw-1rem)] min-w-48 flex-col gap-1 rounded-2xl border border-edge bg-bar p-2 shadow-lg shadow-black/40 lg:top-[calc(100%+1.2rem)]"
+            >
+              <li class="sm:hidden">
+                <NuxtLink
+                  :to="{ path: '/', hash: '#standorte' }"
+                  class="nav-link flex w-full rounded-xl px-3"
+                  @click="toLocations"
+                  >{{ S['header.locations'] }}</NuxtLink
+                >
+              </li>
+              <li v-for="(l, i) in headerLinks" :key="`m-${i}`">
+                <NuxtLink
+                  :to="l.href"
+                  :target="l.newTab ? '_blank' : undefined"
+                  :rel="l.newTab ? 'noopener noreferrer' : undefined"
+                  class="nav-link nav-editor flex w-full rounded-xl px-3 break-words"
+                  >{{ l.title }}</NuxtLink
+                >
+              </li>
+            </ul>
+          </details>
           <!-- §6 R4: header.contact → the contact form page (was the footer #kontakt). -->
           <NuxtLink
             to="/kontakt"
@@ -192,7 +270,7 @@ function toTop(e: MouseEvent) {
 
     <!-- Footer (docs/PLAN.md §4.3 "Website draft" 8, F36): #kontakt, the #0E0F18 bar. Centre:
          footer.email (mailto), footer.claim, then Instagram · Datenschutz · Impressum (F47) and the
-         three form pages (§6 R4). Left and right the decorative Modak words (aria-hidden, one word
+         editor's footerLinks (§5.10). Left and right the decorative Modak words (aria-hidden, one word
          group per line, from lg: below that they would squeeze the centre). From lg the centre may
          shrink (flex-initial), so the longer link row wraps instead of pushing the words off the
          page. The #kontakt anchor stays (§6 R4); header.contact now opens /kontakt. -->
@@ -246,14 +324,21 @@ function toTop(e: MouseEvent) {
             </a>
             <NuxtLink to="/datenschutz" class="footer-link">{{ S['footer.privacy'] }}</NuxtLink>
             <NuxtLink to="/impressum" class="footer-link">{{ S['footer.imprint'] }}</NuxtLink>
-            <!-- §6 R4: the three form pages after Impressum/Datenschutz, same row (wraps on phones). -->
-            <NuxtLink to="/standortpartner" class="footer-link">{{ S['footer.partner'] }}</NuxtLink>
-            <NuxtLink to="/grosshandel" class="footer-link">{{ S['footer.wholesale'] }}</NuxtLink>
-            <NuxtLink to="/karriere" class="footer-link">{{ S['footer.jobs'] }}</NuxtLink>
             <!-- §6 footer.consent (F44, only when GA is configured): reopens the consent banner. -->
             <button v-if="GA_ID" type="button" class="footer-link cursor-pointer" @click="openConsent">
               {{ S['footer.consent'] }}
             </button>
+            <!-- §5.10 (R-F8): the editor's footerLinks after the fixed legal links, same row, wraps
+                 on phones (the R4 form-page links are editor links now). -->
+            <NuxtLink
+              v-for="(l, i) in footerLinks"
+              :key="`f-${i}`"
+              :to="l.href"
+              :target="l.newTab ? '_blank' : undefined"
+              :rel="l.newTab ? 'noopener noreferrer' : undefined"
+              class="footer-link nav-editor"
+              >{{ l.title }}</NuxtLink
+            >
           </div>
         </div>
         <p aria-hidden="true" class="footer-decor hidden text-right lg:block">
@@ -302,6 +387,10 @@ const decorLines = (text: string) => text.replace(/ &/g, ' &').split(' ')
 /* header.home / header.locations: Anton, Off White; hover underlines in Pink (non-text 3:1). */
 .nav-link {
   @apply heading min-h-11 items-center rounded-full px-1.5 text-base tracking-[0.04em] text-foreground underline-offset-8 decoration-2 decoration-primary transition-colors duration-200 hover:underline min-[375px]:px-2 sm:text-xl lg:text-2xl;
+}
+/* §5.10 editor links: the current page keeps the hover underline (aria-current="page"). */
+.nav-editor[aria-current='page'] {
+  @apply underline;
 }
 .footer-link {
   @apply inline-flex min-h-11 items-center rounded-md px-1.5 text-lg font-bold underline-offset-4 decoration-2 decoration-primary hover:underline;

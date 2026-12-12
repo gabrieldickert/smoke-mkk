@@ -17,7 +17,7 @@ export default defineEventHandler((event) => {
   // sign-in redirect_uri for the public host; in compose `web` is the only way into /umbraco.
   // trustProxy (NUXT_TRUST_PROXY, §4.4 "Caddy in front") is set only in compose, where `web`
   // publishes no port and only Caddy reaches it: then client IP (first X-Forwarded-For entry) and
-  // scheme are Caddy's. Otherwise (dev :5174 is reachable directly) the socket values.
+  // scheme are Caddy's. Otherwise (dev :5190 is reachable directly) the socket values.
   // `=== true`: Nitro parses the env value with destr, "false" -> false, but "yes"/"1" stay truthy.
   const { umbracoUrl, trustProxy } = useRuntimeConfig(event)
   const trust = trustProxy === true

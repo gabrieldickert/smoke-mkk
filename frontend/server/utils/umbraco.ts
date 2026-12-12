@@ -12,6 +12,8 @@ import type {
   HomeSection,
   JobContent,
   LegalContent,
+  NavLink,
+  PageContent,
   SettingsContent,
 } from '#shared/types/content'
 
@@ -99,6 +101,34 @@ function mapHome(item: Item): HomeContent {
   }
 }
 
+// §5.10 header/footer menus (Multi URL Picker). Content link: `route.path` without its trailing
+// slash, title = link title (the picker stores the node name there when the editor leaves it empty;
+// R-B13 measured it, so no second read for names; an entry still without a title is dropped).
+// External link: `url`, kept only for http(s)/mailto. A link without a target (unpublished or
+// deleted node: no route, no url) is dropped. Editor order.
+interface PickedLink {
+  url?: string | null
+  title?: string | null
+  target?: string | null
+  route?: { path?: string } | null
+}
+const NAV_EXTERNAL = /^(?:https?:\/\/|mailto:)/i
+const pickedLinks = (v: unknown) => (Array.isArray(v) ? (v as PickedLink[]) : [])
+
+function mapNavLinks(v: unknown): NavLink[] {
+  const out: NavLink[] = []
+  for (const l of pickedLinks(v)) {
+    const path = l.route?.path
+    const content = typeof path === 'string' && path.startsWith('/')
+    const href = content ? path.replace(/(.)\/$/, '$1') : str(l.url).trim()
+    if (!content && !NAV_EXTERNAL.test(href)) continue
+    const title = str(l.title).trim()
+    if (!title) continue
+    out.push({ title, href, newTab: l.target === '_blank' })
+  }
+  return out
+}
+
 function mapSettings(item: Item | undefined): SettingsContent {
   const p = item?.properties ?? {}
   return {
@@ -108,6 +138,8 @@ function mapSettings(item: Item | undefined): SettingsContent {
     gaMeasurementId: str(p.gaMeasurementId).trim(),
     // Unknown (no node, no value) counts as on: the 18+ question is the safe default.
     ageGateEnabled: p.ageGateEnabled !== false,
+    headerLinks: mapNavLinks(p.headerLinks),
+    footerLinks: mapNavLinks(p.footerLinks),
   }
 }
 
@@ -190,10 +222,26 @@ export const getBanner = reader('content-banner', () => 'banner', async (preview
   ),
 )
 
-// §5.4 formPage by route (/standortpartner/, /grosshandel/, /kontakt/, /karriere/). null when the
-// node is not a formPage or carries no known formKind: the page then answers 404. A missing node
-// throws (Delivery API 404), and the route turns that into 404 as well.
+// §5.10 one node by route, answered by type: a formPage (§5.4: /standortpartner/, /grosshandel/,
+// /kontakt/, /karriere/) or an editor contentPage. null for any other type, or a formPage without a
+// known formKind: the page then answers 404. A missing node throws (Delivery API 404), and the
+// route turns that into 404 as well.
 const FORM_KINDS = ['partner', 'wholesale', 'contact', 'application'] as const
+
+function mapPage(item: Item): PageContent | null {
+  if (item.contentType === 'contentPage') {
+    const p = item.properties ?? {}
+    return {
+      contentType: 'contentPage',
+      heading: str(item.name),
+      body: str((p.body as { markup?: unknown } | null)?.markup),
+      metaTitle: str(p.metaTitle).trim(),
+      metaDescription: str(p.metaDescription).trim(),
+    }
+  }
+  const form = mapFormPage(item)
+  return form && { contentType: 'formPage', ...form }
+}
 
 function mapFormPage(item: Item): FormPageContent | null {
   if (item.contentType !== 'formPage') return null
@@ -208,8 +256,8 @@ function mapFormPage(item: Item): FormPageContent | null {
   }
 }
 
-export const getFormPage = reader('content-form', (slug: string) => slug, async (preview, slug) =>
-  mapFormPage(await delivery<Item>(`/item/${slug}`, preview)),
+export const getPage = reader('content-page', (slug: string) => slug, async (preview, slug) =>
+  mapPage(await delivery<Item>(`/item/${slug}`, preview)),
 )
 
 // §5.4 jobs for /karriere/: published (Umbraco's schedule), then `active` true, in backoffice order.

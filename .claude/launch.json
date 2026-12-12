@@ -4,8 +4,8 @@
     {
       "name": "web-dev",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "--prefix", "frontend", "--", "--port", "5174"],
-      "port": 5174
+      "runtimeArgs": ["run", "dev", "--prefix", "frontend", "--", "--port", "5190"],
+      "port": 5190
     },
     {
       "name": "api-dev",

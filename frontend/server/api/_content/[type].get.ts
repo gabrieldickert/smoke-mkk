@@ -1,5 +1,5 @@
 // Page texts for the Vue app (docs/PLAN.md §4.3 "Rebuild", §5.1, §5.3, §5.4): /api/_content/{home|
-// settings|impressum|datenschutz|banner|jobs}; the form pages have their own route (form/[slug]).
+// settings|impressum|datenschutz|banner|jobs}; form and editor pages have their own route (page/[slug], §5.10).
 // Under /api/_content/ so it never collides with a §5 route; the proxy (server/middleware/proxy.ts)
 // leaves this prefix alone. The Delivery API key never leaves the
 // server: the browser only ever sees the mapped texts.

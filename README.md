@@ -13,7 +13,7 @@ Needs .NET 10 SDK, Node 24 and SQL Server LocalDB (comes with Visual Studio or t
 .\scripts\dev.ps1
 ```
 
-It starts LocalDB, creates the database `SmokeMkk`, adds missing generated values to `.env` (local test admin, Delivery API key), then starts Umbraco (http://localhost:5000, backoffice at `/umbraco`) and the site (http://localhost:5174) in their own windows. The first start installs Umbraco, imports the document types (uSync) and seeds the sites, machines and texts. Put your `VENDON_API_KEY` into `.env` for live stock.
+It starts LocalDB, creates the database `SmokeMkk`, adds missing generated values to `.env` (local test admin, Delivery API key), then starts Umbraco (http://localhost:5000, backoffice at `/umbraco`) and the site (http://localhost:5190) in their own windows. The first start installs Umbraco, imports the document types (uSync) and seeds the sites, machines and texts. Put your `VENDON_API_KEY` into `.env` for live stock.
 
 ```powershell
 .\scripts\dev.ps1 -Reset   # drop the local database first: fresh install and seed

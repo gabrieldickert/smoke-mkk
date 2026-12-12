@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Starts SQL Server LocalDB (MSSQLLocalDB) and makes sure the database SmokeMkk exists, then
-  starts Umbraco (http://localhost:5000, backoffice /umbraco) and Nuxt (http://localhost:5174),
+  starts Umbraco (http://localhost:5000, backoffice /umbraco) and Nuxt (http://localhost:5190),
   each in its own window, with the variables from .env. Missing generated values (local test
   admin, Delivery API key) are added to .env on first run; values are never printed.
 
@@ -19,7 +19,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$apiPort = 5000; $webPort = 5174
+$apiPort = 5000; $webPort = 5190
 $instance = '(localdb)\MSSQLLocalDB'; $database = 'SmokeMkk'
 
 function Test-Port([int]$port) {
