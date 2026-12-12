@@ -1,0 +1,40 @@
+/*
+ * Backoffice login in the Smoke MKK look (docs/PLAN.md §5.8, colours §4.3 "Corporate identity").
+ * Umbraco loads this file on every backoffice screen, so it only sets properties that nothing
+ * outside the login screen reads: --umb-login-* on :root, and one property on <umb-auth>, the
+ * element that exists only on /umbraco/login.
+ *
+ * ponytail: property names are those of umb-auth-layout / umb-login-page in Umbraco 17.8.2
+ * (Umbraco.Web.UI.Login/src/components/...). Umbraco may rename them on upgrade; re-check those
+ * files and this list after every Umbraco update.
+ *
+ * 17.8.2 has no property for the heading font, so the heading stays in Umbraco's font (no Anton).
+ */
+:root {
+  --umb-login-background: #12182a;
+  --umb-login-text-color: #edecec;
+
+  /* One value drives the heading, the "Kennwort vergessen?" text button and the primary button
+     fill. Light Blue: 5.00:1 as text on #12182A. (Pink #C4518F would be 4.14:1 as link text and
+     4.27:1 under the button's white label, both below 4.5:1.) */
+  --umb-login-primary-color: #6d88c2;
+
+  /* Set here, not via Umbraco:CMS:Content:LoginBackgroundImage: that key only resolves files under
+     wwwroot/umbraco/, never App_Plugins (BackOfficeGraphicsController in 17.8.2). JPG because
+     App_Plugins does not serve .webp by default (Umbraco:CMS:Plugins:BrowsableFileExtensions). */
+  --umb-login-image: #142034 url('/App_Plugins/SmokeLogin/automat-teaser.jpg') no-repeat center / cover;
+
+  --umb-login-button-border-radius: 9999px;
+  --umb-login-image-border-radius: 45px;
+  --umb-login-curves-color: #c4518f;
+}
+
+/* No --umb-login-* property exists for these; <umb-auth> is only on the login page.
+   Button label Dark Purple on Light Blue 5.32:1 (Umbraco's white label: 3.53:1). Hover states,
+   which Umbraco paints in its own dark violet-blue (~2:1 here): button Off White with the Dark
+   Purple label 16.1:1, "Kennwort vergessen?" Off White 15.0:1. */
+umb-auth {
+  --uui-color-default-contrast: #12101e;
+  --uui-color-default-emphasis: #edecec;
+  --uui-color-interactive-emphasis: #edecec;
+}

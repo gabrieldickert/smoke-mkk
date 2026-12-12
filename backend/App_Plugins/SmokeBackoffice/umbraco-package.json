@@ -1,0 +1,31 @@
+{
+  "$schema": "../../umbraco-package-schema.json",
+  "name": "Smoke MKK Backoffice",
+  "allowTelemetry": false,
+  "extensions": [
+    {
+      "type": "theme",
+      "alias": "Smoke.Theme",
+      "name": "Smoke MKK",
+      "css": "/App_Plugins/SmokeBackoffice/theme.css",
+      "weight": 50
+    },
+    {
+      "type": "dashboard",
+      "alias": "Smoke.Dashboard.Welcome",
+      "name": "Smoke MKK Welcome Dashboard",
+      "element": "/App_Plugins/SmokeBackoffice/welcome-dashboard.js",
+      "weight": 100,
+      "meta": {
+        "label": "Willkommen",
+        "pathname": "welcome"
+      },
+      "conditions": [
+        {
+          "alias": "Umb.Condition.SectionAlias",
+          "match": "Umb.Section.Content"
+        }
+      ]
+    }
+  ]
+}

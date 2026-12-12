@@ -1,0 +1,89 @@
+/*
+ * Smoke MKK backoffice theme (docs/PLAN.md §5.9, colours §4.3 "Corporate identity").
+ * Umbraco's dark theme, recoloured. Sets exactly the custom properties that Umbraco 17.8.2's
+ * dark theme (/umbraco/backoffice/css/dark.css) changes against the light default: the
+ * --uui-color-* tokens plus --uui-color-scheme. Nothing else.
+ *
+ * ponytail: the variable names follow Umbraco's version (17.8.2). After every Umbraco upgrade,
+ * diff the custom properties of the new dark.css against this list and check the theme.
+ *
+ * Contrast (WCAG 2.x, measured): Off White #EDECEC on #12182A 14.97, #142034 13.85,
+ * #0E0F18 16.19. Pink #C4518F is the focus ring only (3.83 on #142034, >= 3:1): every other
+ * accent token carries normal-size text on its fill, and no text colour reaches 4.5:1 on Pink.
+ * Selected/active fills are Light Blue #6D88C2 with Dark Purple #12101E labels (5.32); default
+ * (primary button) fills a darkened Light Blue #465F99 with Off White labels (5.30).
+ */
+:root {
+  --uui-color-scheme: dark;
+
+  /* Surfaces: page #12182A, boxes #142034, header #0E0F18; alt/emphasis derived from #142034. */
+  --uui-color-background: #12182a;
+  --uui-color-surface: #142034;
+  --uui-color-surface-alt: #1b2840;
+  --uui-color-surface-emphasis: #223150;
+  --uui-color-header-surface: #0e0f18;
+  --uui-color-header-contrast: #b9bfd0;
+  --uui-color-header-contrast-emphasis: #edecec;
+
+  /* Text: Off White; secondary text a muted Off White (>= 7:1 on every surface). */
+  --uui-color-text: #edecec;
+  --uui-color-text-alt: #b9bfd0;
+
+  /* Borders and dividers: Blue #262E63; input hover/focus borders lighter (focus 3.82 on #142034). */
+  --uui-color-border: #262e63;
+  --uui-color-border-standalone: #3a4483;
+  --uui-color-border-emphasis: #6b76b8;
+  --uui-color-divider: #262e63;
+  --uui-color-divider-standalone: #262e63;
+  --uui-color-divider-emphasis: #3a4483;
+
+  /* Focus: Pink ring. */
+  --uui-color-focus: #c4518f;
+
+  /* Interactive text (tree, links): Off White, hover a lightened Light Blue (>= 4.99 on every surface). */
+  --uui-color-interactive: #edecec;
+  --uui-color-interactive-emphasis: #8ba1d0;
+  --uui-color-interactive-contrast: #12182a;
+
+  /* Default fills (primary buttons): Light Blue darkened so Off White labels reach 5.30 (hover
+     6.31). Not Light Blue itself: Umbraco also uses --uui-color-default-contrast as the icon colour
+     of the transparent header buttons (search, help, user avatar), so it must stay light. */
+  --uui-color-default: #465f99;
+  --uui-color-default-emphasis: #3d5488;
+  --uui-color-default-standalone: #edecec;
+  --uui-color-default-contrast: #edecec;
+
+  /* Selected and active items (tree, lists): Light Blue with Dark Purple labels (5.32, hover 7.25). */
+  --uui-color-selected: #6d88c2;
+  --uui-color-selected-emphasis: #8ba1d0;
+  --uui-color-selected-standalone: #8ba1d0;
+  --uui-color-selected-contrast: #12101e;
+  --uui-color-current: #6d88c2;
+  --uui-color-current-emphasis: #8ba1d0;
+  --uui-color-current-standalone: #8ba1d0;
+  --uui-color-current-contrast: #12101e;
+
+  /* Disabled (exempt from the contrast floor). */
+  --uui-color-disabled: #1b2234;
+  --uui-color-disabled-standalone: #3a4483;
+  --uui-color-disabled-contrast: #edecec66;
+
+  /* Status. Umbraco's dark values fail 4.5:1 with their own labels (positive 4.30, danger 4.25,
+     warning ~3), so they are darkened; warning uses the CI Yellow with a Dark Purple label. */
+  --uui-color-positive: #2f6f34;
+  --uui-color-positive-emphasis: #2a6a30;
+  --uui-color-positive-standalone: #5fc46a;
+  --uui-color-positive-contrast: #edecec;
+  --uui-color-warning: #f0bb4a;
+  --uui-color-warning-emphasis: #f5cc70;
+  --uui-color-warning-standalone: #f0bb4a;
+  --uui-color-warning-contrast: #12101e;
+  --uui-color-danger: #b3312e;
+  --uui-color-danger-emphasis: #a02a27;
+  --uui-color-danger-standalone: #e8676a;
+  --uui-color-danger-contrast: #edecec;
+  --uui-color-invalid: #b3312e;
+  --uui-color-invalid-emphasis: #a02a27;
+  --uui-color-invalid-standalone: #e8676a;
+  --uui-color-invalid-contrast: #edecec;
+}

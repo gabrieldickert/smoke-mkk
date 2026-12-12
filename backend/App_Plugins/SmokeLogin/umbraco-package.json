@@ -1,0 +1,72 @@
+{
+  "$schema": "../../umbraco-package-schema.json",
+  "name": "Smoke MKK Login",
+  "allowTelemetry": false,
+  "allowPublicAccess": true,
+  "extensions": [
+    {
+      "type": "appEntryPoint",
+      "alias": "Smoke.Login.EntryPoint",
+      "name": "Smoke MKK Login Styles",
+      "js": "/App_Plugins/SmokeLogin/login.js"
+    },
+    {
+      "type": "localization",
+      "alias": "Smoke.Login.Localization.De",
+      "name": "Smoke MKK Login (de-DE)",
+      "meta": {
+        "culture": "de-DE",
+        "localizations": {
+          "auth": {
+            "greeting0": "Willkommen bei Smoke MKK",
+            "greeting1": "Willkommen bei Smoke MKK",
+            "greeting2": "Willkommen bei Smoke MKK",
+            "greeting3": "Willkommen bei Smoke MKK",
+            "greeting4": "Willkommen bei Smoke MKK",
+            "greeting5": "Willkommen bei Smoke MKK",
+            "greeting6": "Willkommen bei Smoke MKK"
+          },
+          "login": {
+            "greeting0": "Willkommen bei Smoke MKK",
+            "greeting1": "Willkommen bei Smoke MKK",
+            "greeting2": "Willkommen bei Smoke MKK",
+            "greeting3": "Willkommen bei Smoke MKK",
+            "greeting4": "Willkommen bei Smoke MKK",
+            "greeting5": "Willkommen bei Smoke MKK",
+            "greeting6": "Willkommen bei Smoke MKK",
+            "instruction": "Melde dich mit deiner E-Mail-Adresse an."
+          }
+        }
+      }
+    },
+    {
+      "type": "localization",
+      "alias": "Smoke.Login.Localization.EnUs",
+      "name": "Smoke MKK Login (en-US)",
+      "meta": {
+        "culture": "en-US",
+        "localizations": {
+          "auth": {
+            "greeting0": "Willkommen bei Smoke MKK",
+            "greeting1": "Willkommen bei Smoke MKK",
+            "greeting2": "Willkommen bei Smoke MKK",
+            "greeting3": "Willkommen bei Smoke MKK",
+            "greeting4": "Willkommen bei Smoke MKK",
+            "greeting5": "Willkommen bei Smoke MKK",
+            "greeting6": "Willkommen bei Smoke MKK"
+          },
+          "login": {
+            "greeting0": "Willkommen bei Smoke MKK",
+            "greeting1": "Willkommen bei Smoke MKK",
+            "greeting2": "Willkommen bei Smoke MKK",
+            "greeting3": "Willkommen bei Smoke MKK",
+            "greeting4": "Willkommen bei Smoke MKK",
+            "greeting5": "Willkommen bei Smoke MKK",
+            "greeting6": "Willkommen bei Smoke MKK",
+            "instruction": "Melde dich mit deiner E-Mail-Adresse an."
+          }
+        }
+      }
+    }
+  ]
+}

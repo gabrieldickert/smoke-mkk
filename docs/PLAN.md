@@ -838,6 +838,61 @@ Every Vendon-owned property gets a German description: `Wird automatisch aus Ven
 - **Moved in Vendon** (the machine's `location_id` points to another location): log a warning and leave the node where it is. // ponytail: moving nodes automatically when it happens often.
 - **Safety.** On the first pass against the existing DB, the backend logs every change it would make. Take a DB backup before the first run. The stock poller keeps reading only published machines, and `/api` shapes are unchanged.
 
+### 5.8 Backoffice login in the Smoke MKK look (ticket R-B11, owner 2026-12-12)
+
+The owner asked for a custom login screen. Umbraco 17 supports re-skinning only: it does not let you replace the login page, since the page is part of its OpenIddict sign-in. So this is configuration and CSS, with no own login page. Source: docs.umbraco.com, "Login screen" (`model-your-content/content-types-and-structure/backoffice/login.md`).
+- **Package** `backend/App_Plugins/SmokeLogin/`:
+  - `umbraco-package.json`: `allowPublicAccess: true`, so it loads before sign-in.
+    - One `appEntryPoint`, a few lines of JS that append a `<link rel="stylesheet">` to the login CSS.
+    - One `localization` extension per culture `de-DE` and `en-US`. Both carry the German texts below, because the login screen may render before the user's language is known.
+  - `login.css`
+  - The assets.
+- **CSS:** only `--umb-login-*` custom properties on `:root` plus one `@font-face` for Anton. Umbraco loads the file on every backoffice screen; custom properties named `--umb-login-*` change nothing outside the login. Values from §4.3 "Corporate identity":
+  - background `#12182A`, text Off White `#EDECEC`
+  - heading in Anton, uppercase, if a property for the heading font exists
+  - button radius full pill
+  - Umbraco's decorative curves hidden or tinted Purple `#655C9F`
+  - primary colour: Pink `#C4518F` only where the label/text on it stays ≥ 4.5:1 at the size it renders (CLAUDE.md §5.6). Pink fills only carry large text (§4.3). If the button label is normal-size text and its colour can't be set to meet 4.5:1 on Pink, the button uses Light Blue `#6D88C2` with Dark Purple `#12101E` text, and Pink goes to links/focus/curves. Report the measured ratios.
+  - Property names come from Umbraco's `auth-layout.element.ts` (and the login element) for the installed 17.x version, not from memory; they may change on upgrade (ponytail note in the CSS).
+- **Images** (`appsettings.json`, `Umbraco:CMS:Content`):
+  - `LoginLogoImage` and `LoginLogoImageAlternative`: the official main logo `frontend/public/brand/logo-hero.webp`, copied into the package (owner 2026-12-12: "offizielles Logo"; was the wordmark).
+  - `LoginBackgroundImage`: the teaser photo `frontend/public/brand/automat-teaser.webp`, copied.
+  - `BackOfficeLogo`: the wordmark too, if it reads on the backoffice header. Otherwise keep the default and report it.
+  - Paths as Umbraco resolves them; check that they load.
+- **Texts (§6, `login.*`):** `greeting0`–`greeting6` all `Willkommen bei Smoke MKK`, `instruction` `Melde dich mit deiner E-Mail-Adresse an.` Nothing else is overridden.
+- Not changed: the sign-in flow, 2FA, lockout, password reset.
+
+### 5.9 Backoffice theme and welcome dashboard (ticket R-B12, owner 2026-12-12)
+
+The signed-in backoffice keeps Umbraco's screens. Only its colours and start screen change. Package `backend/App_Plugins/SmokeBackoffice/`.
+
+**Theme.**
+- One extension of type `theme`, name `Smoke MKK`: a CSS file that sets only Umbraco's own UI variables (`--uui-color-*` and whatever the installed 17.x dark theme sets). Copy the names from the installed version's dark theme, not from memory.
+- Base it on Umbraco's dark theme, recoloured to §4.3 "Corporate identity":
+  - surfaces `#12182A` / `#142034` / `#0E0F18`
+  - text Off White `#EDECEC`
+  - borders Blue `#262E63`
+  - interactive/selected/focus Pink `#C4518F` or Light Blue `#6D88C2`
+- Every text/background pair at ≥ 4.5:1 and focus rings at ≥ 3:1. Measure the main pairs and report them. Pink fills carry no normal-size text (§4.3).
+- Users choose it in their profile (Umbraco's theme picker). If Umbraco 17 lets a package make a theme the default for users who have chosen none, do that; otherwise report it, and the default stays.
+- ponytail: the variable names follow Umbraco's version. Check the theme after every Umbraco upgrade.
+
+**Welcome dashboard.**
+- One `dashboard` extension, first in the Content section (`Umb.Section.Content`, weight above Umbraco's own), label `Willkommen`.
+- A small custom element in plain JS (no build step, no npm package): Umbraco's `UmbLitElement`/`html` are importable from the backoffice import map; use them or a plain `HTMLElement`, whichever is shorter.
+- Content, German, from §6 `dashboard.*`:
+  - Heading `Willkommen bei Smoke MKK`
+  - Lead `Hier pflegst du die Texte der Website, die Standorte und die Einstellungen.`
+  - A list of four items, each one line:
+    - `Startseite – Texte und Abschnitte bearbeiten, Reihenfolge per Ziehen ändern.`
+    - `Standorte – Notiz, Zugang und Foto je Standort. Adresse und Automaten kommen aus Vendon.`
+    - `Einstellungen – Instagram, E-Mail, Ampel-Schwelle, Altersabfrage.`
+    - `Bestände, Preise und Produktnamen änderst du in Vendon Cloud, nicht hier.`
+  - Link `Website öffnen` → `/`, which is the site in production (the backoffice runs on the same host behind Nuxt). It opens in a new tab with `rel="noopener"`.
+  - The Smoke MKK wordmark (`logo-vereinfacht.svg`, copied).
+- It uses the active theme's variables, so it reads in every theme.
+- No data fetching, no counts, no API calls.
+
 ## 6. German UI copy — decided once, by the PM
 
 Informal *du*. No exclamation marks except the hero and rows marked *owner's wording*. Name the outcome, not the mechanism.
@@ -1061,6 +1116,14 @@ First pass on the dev DB: 84 values, 4 nodes created. That includes 10 street an
 | **T-PROD** — **Done 2026-12-07**, PM. Release publish + Nuxt `.output`, both in Production mode against a database that didn't exist yet: Umbraco created it itself, then installed, seeded and ran the migrations. Via Nuxt :3100: `/`, `/impressum`, `/datenschutz`, `/kontakt`, `/karriere`, `/api/locations` (24) and `/umbraco` all 200. Backoffice sign-in through the Nuxt port: 302 → token 200. Preview URLs point to `SITE_URL` and show the badge. Log: only the expected first-start warnings (database not yet available while Umbraco creates it) plus the known missing application URL. The publish output contains `appsettings.Development.json` (the image leaves it out via .dockerignore; harmless in Production). Still untested: the Linux images, volumes and SQL Server container itself (needs WSL) | PM | Production smoke test without Docker, until WSL exists. `dotnet publish -c Release` + `npm run build`; run both outputs in **Production** environment (no `appsettings.Development.json`) against a fresh LocalDB on separate ports. Env as compose sets it (connection string, keys, `SITE_URL`, `UseHttps=false`) | fresh DB: unattended install + seed; `/`, `/impressum`, `/kontakt` via Nuxt; backoffice sign-in through the Nuxt port; the preview link; no errors in either log; then clean up | R-B10 |
 | **R-D1** — **Done 2026-12-10** (PM). `UseHttps=true` checked against the dev backend: Delivery API, `/api/locations` and `/health` over plain http → 200; backoffice authorize with forwarded `https` → 302 to `https://<public host>/umbraco/login`, without it → 400. CSP checked in the browser against the production Nuxt build behind a stand-in proxy that adds the Caddyfile's headers: home, map tiles, stock panel, `/kontakt`, `/karriere`, `/datenschutz` without violations; gtag.js loads, a foreign script is blocked. The Caddyfile itself and compose are not run (no Caddy binary, Docker needs WSL) | PM | `Caddyfile` (new, root), `docker-compose.yml` (`caddy` service + volumes `caddy-data`, `caddy-config`; `web` without `ports`, with `NUXT_TRUST_PROXY: "true"`; `api` `UseHttps: "true"`), `.env.example` (`SITE_DOMAIN`), this file §4.4 — Pflichtenheft NF4, NF8, NF10 as in §4.4 "Caddy in front" | Caddyfile reviewed against Caddy 2 docs; `UseHttps=true` checked on the dev run (Delivery API over plain http answers, backoffice sign-in with forwarded `https` works); compose stays untested until WSL (§8) | — |
 | **R-F7** — **Done 2026-12-10**. Found on the way: h3's `getRequestProtocol` reads `X-Forwarded-Proto` unless told `false`, so the old proxy already passed a client-sent `https` on; now explicit in both cases. Flag is `=== true` (destr turns "1"/"yes" into truthy non-booleans). Spoof check on dev and the production build with and without the flag as specified. Known, unchanged: under `nuxi dev` the socket address is empty, so K8 sees an empty IP on :5174 (dev only) | smokemkk-frontend | `frontend/nuxt.config.ts` (`runtimeConfig.trustProxy: false`), `frontend/server/middleware/proxy.ts` — §4.4 "Caddy in front": with `trustProxy` true, `getRequestIP(event, { xForwardedFor: true })` and `getRequestProtocol(event, { xForwardedProto: true })`; without it, today's socket values; the ponytail note about Caddy is replaced by the rule | `npm run build` clean; on :5174 without the flag a spoofed `X-Forwarded-For`/`-Proto` is not passed on; with `NUXT_TRUST_PROXY=true` both are | R-D1 (contract text) |
+| **R-B11** — **Built 2026-12-12, logos open** (PM accepts the following):
+- Primary colour is Light Blue with Dark Purple button labels (5.32:1). Pink fails as link text (4.14) and with white on it (4.27), so Pink is used for the curves only.
+- One `umb-auth { --uui-color-default-contrast … }` block, scoped to the login element, sets the label and hover colours, because no `--umb-login-*` property does.
+- The background photo is set via `--umb-login-image` (JPG; App_Plugins serves no `.webp`), not via `LoginBackgroundImage`.
+- Anton and uppercase are left out: there is no heading-font property.
+- 17.8.2's login page reads `auth.greeting*`; `login.instruction` only shows on the timeout view, and no DOM is inserted for it.
+- Open: the logo keys resolve only below `wwwroot/umbraco/`, so the logo files need `backend/wwwroot/umbraco/smoke-login/` (owner approval pending) | smokemkk-backend | `backend/App_Plugins/SmokeLogin/**` (new), `backend/appsettings.json` (`Umbraco:CMS:Content` login/backoffice logo keys) — §5.8 | `dotnet build -warnaserror` clean; `/umbraco` signed out shows the Smoke MKK colours, wordmark, teaser image (≥ 900 px wide), German greeting and instruction; sign-in still works; the signed-in backoffice looks unchanged apart from the header logo; contrast ratios reported | — |
+| **R-B12** — **Done 2026-12-12** (PM accepts the following: `--uui-color-default` is a darker Light Blue `#465F99` with Off White labels (5.30:1), because `default-contrast` also colours the header icons; the status colours are darkened so their labels reach 4.5:1; Pink is used only for the focus ring; idle borders Blue on surface are 1.29:1, like Umbraco's own dark theme. **No default theme:** 17.8.2 starts from light and stores the choice per browser in `localStorage`, with no setting for it. Each editor picks "Smoke MKK" once per browser; no workaround through the undocumented key. The dashboard is an `UmbLitElement`, because a plain HTMLElement lacks `provideContext`. Seen: the R-B9 section label shows `#dynamicImages_sectionName`, which has no localization) | smokemkk-backend | `backend/App_Plugins/SmokeBackoffice/**` (new) — §5.9 | `dotnet build -warnaserror` clean; theme selectable in the profile and applied, contrast pairs reported; dashboard first in Content with the §5.9 texts in every built-in theme and in the Smoke MKK theme; nothing else in the backoffice changed | R-B11 (same fence, runs after) |
 | **T-R4** | PM | §7 forms checks + the K-acceptance tests of the Pflichtenheft that run locally; commit | green | R-B4, R-F4 |
 
 ### 9.2 Alpha tickets (history, done)
