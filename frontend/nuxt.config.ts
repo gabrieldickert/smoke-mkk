@@ -41,6 +41,9 @@ export default defineNuxtConfig({
         'Permissions-Policy': 'geolocation=(self), camera=(), microphone=(), payment=()',
       },
     },
+    // R-F11: editors' shortcut — Umbraco 17's backoffice path is fixed at /umbraco and cannot move.
+    '/admin': { redirect: { to: '/umbraco', statusCode: 302 } },
+    '/admin/': { redirect: { to: '/umbraco', statusCode: 302 } },
   },
 
   app: {
