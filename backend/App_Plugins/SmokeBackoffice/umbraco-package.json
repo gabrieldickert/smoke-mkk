@@ -54,6 +54,18 @@
       ]
     },
     {
+      "type": "propertyEditorUi",
+      "alias": "Smoke.PropertyEditorUi.Approval",
+      "name": "Smoke MKK Freigabe",
+      "element": "/App_Plugins/SmokeBackoffice/approval.js",
+      "meta": {
+        "label": "Freigabe (Smoke MKK)",
+        "icon": "icon-globe",
+        "group": "common",
+        "propertyEditorSchemaAlias": "Umbraco.Label"
+      }
+    },
+    {
       "type": "localization",
       "alias": "Smoke.Lang.DeDE",
       "name": "Smoke MKK German labels",
