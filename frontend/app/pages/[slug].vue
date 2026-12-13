@@ -47,36 +47,39 @@ const link =
 </script>
 
 <template>
-  <!-- §5.10 contentPage: LegalPage's width, heading and .rich-text type. -->
-  <article v-if="content" class="mx-auto max-w-3xl px-4 py-16">
-    <h1 class="heading text-3xl hyphens-auto break-words text-balance sm:text-5xl">{{ content.heading }}</h1>
-    <!-- Editor rich text (trusted, from the backoffice only). -->
-    <div v-if="content.body" class="rich-text mt-6 text-lg leading-relaxed" v-html="content.body" />
-  </article>
-  <article v-else-if="form" class="mx-auto max-w-3xl px-4 py-16">
-    <h1 class="heading text-3xl hyphens-auto break-words text-balance sm:text-5xl">{{ form.heading }}</h1>
-    <!-- Editor rich text (trusted, from the backoffice only), the legal pages' type (.rich-text). -->
-    <div v-if="form.intro" class="rich-text mt-6 text-lg leading-relaxed" v-html="form.intro" />
+  <div>
+    <!-- Single root element: the layout's out-in page transition needs one (NUXT_E4004, R-FX2). -->
+    <!-- §5.10 contentPage: LegalPage's width, heading and .rich-text type. -->
+    <article v-if="content" class="mx-auto max-w-3xl px-4 py-16">
+      <h1 class="heading text-3xl hyphens-auto break-words text-balance sm:text-5xl">{{ content.heading }}</h1>
+      <!-- Editor rich text (trusted, from the backoffice only). -->
+      <div v-if="content.body" class="rich-text mt-6 text-lg leading-relaxed" v-html="content.body" />
+    </article>
+    <article v-else-if="form" class="mx-auto max-w-3xl px-4 py-16">
+      <h1 class="heading text-3xl hyphens-auto break-words text-balance sm:text-5xl">{{ form.heading }}</h1>
+      <!-- Editor rich text (trusted, from the backoffice only), the legal pages' type (.rich-text). -->
+      <div v-if="form.intro" class="rich-text mt-6 text-lg leading-relaxed" v-html="form.intro" />
 
-    <template v-if="form.formKind === 'application'">
-      <!-- Active jobs above the form; each a card: title (h2), place · scope, body. -->
-      <ul v-if="jobs?.length" class="mt-10 space-y-6">
-        <li v-for="job in jobs" :key="job.id" class="rounded-card border border-edge bg-card px-6 py-8 sm:px-10">
-          <h2 class="heading text-2xl break-words sm:text-3xl">{{ job.title }}</h2>
-          <p v-if="job.place || job.scope" class="mt-2 text-base font-semibold text-muted-foreground">
-            {{ [job.place, job.scope].filter(Boolean).join(' · ') }}
-          </p>
-          <div v-if="job.body" class="rich-text mt-4 text-lg leading-relaxed" v-html="job.body" />
-        </li>
-      </ul>
-      <p v-else class="mt-10 text-lg leading-relaxed">
-        <a v-if="contactEmail" :href="`mailto:${contactEmail}`" :class="link">{{ S['jobs.empty'] }}</a>
-        <template v-else>{{ S['jobs.empty'] }}</template>
-      </p>
-      <ApplicationForm v-if="jobs?.length" :jobs="jobs" class="mt-10" />
-    </template>
-    <PartnerForm v-else-if="form.formKind === 'partner'" class="mt-10" />
-    <WholesaleForm v-else-if="form.formKind === 'wholesale'" class="mt-10" />
-    <ContactForm v-else class="mt-10" />
-  </article>
+      <template v-if="form.formKind === 'application'">
+        <!-- Active jobs above the form; each a card: title (h2), place · scope, body. -->
+        <ul v-if="jobs?.length" class="mt-10 space-y-6">
+          <li v-for="job in jobs" :key="job.id" class="rounded-card border border-edge bg-card px-6 py-8 sm:px-10">
+            <h2 class="heading text-2xl break-words sm:text-3xl">{{ job.title }}</h2>
+            <p v-if="job.place || job.scope" class="mt-2 text-base font-semibold text-muted-foreground">
+              {{ [job.place, job.scope].filter(Boolean).join(' · ') }}
+            </p>
+            <div v-if="job.body" class="rich-text mt-4 text-lg leading-relaxed" v-html="job.body" />
+          </li>
+        </ul>
+        <p v-else class="mt-10 text-lg leading-relaxed">
+          <a v-if="contactEmail" :href="`mailto:${contactEmail}`" :class="link">{{ S['jobs.empty'] }}</a>
+          <template v-else>{{ S['jobs.empty'] }}</template>
+        </p>
+        <ApplicationForm v-if="jobs?.length" :jobs="jobs" class="mt-10" />
+      </template>
+      <PartnerForm v-else-if="form.formKind === 'partner'" class="mt-10" />
+      <WholesaleForm v-else-if="form.formKind === 'wholesale'" class="mt-10" />
+      <ContactForm v-else class="mt-10" />
+    </article>
+  </div>
 </template>

@@ -13,6 +13,14 @@ export default {
     })
     if (savedPosition) return savedPosition
     if (to.hash) {
+      // The new page may still be in async setup (Suspense) when the old one is gone, so wait for
+      // the target to exist; give up after ~3 s (R-FX2).
+      const until = performance.now() + 3000
+      await new Promise<void>(function check(resolve) {
+        requestAnimationFrame(() =>
+          document.querySelector(to.hash) || performance.now() > until ? resolve() : check(resolve),
+        )
+      })
       const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
       // top: the sticky header (64 px, 86 px from lg since F36) + 16 px gap; the router ignores
       // CSS scroll-margin, so the header is measured.
