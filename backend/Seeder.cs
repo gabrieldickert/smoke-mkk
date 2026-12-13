@@ -39,6 +39,43 @@ public static class Seeder
         Catalog(content, types, log);
         Forms(content, types, log);
         await EditorGroup(services.GetRequiredService<IUserGroupService>(), services.GetRequiredService<IShortStringHelper>(), log);
+        await TrackingPermissions(services.GetRequiredService<IUserGroupService>(), types, log);
+    }
+
+    // docs/PLAN.md §5.11 (R-B19): the settings group "Tracking & Code" is for Administrators only, through Umbraco 17's granular
+    // property-value permissions: every user group except `admin` gets an entry per property with no verb (no read, no write),
+    // which hides the three fields from it in the backoffice; `admin` gets explicit read + write, because a user's groups are
+    // merged and an explicit entry beats the fallback (the unattended admin is also in Sensitive data, which would otherwise hide
+    // the fields from it). 17.8.2 enforces all this in the UI only; the server-side guard is TrackingCode in Program.cs.
+    // Stored as Key = settings doc type key, Permission = "{property type key}|{verb}" (the backoffice's own format; an empty
+    // verb = none). Added only where a group has no entry for that property yet: an Administrator who later grants a group
+    // access there is never overridden, and a group created later is restricted on the next start.
+    // ponytail: deleting an entry by hand is undone at the next start; change its verbs instead.
+    static async Task TrackingPermissions(IUserGroupService groups, IContentTypeService types, ILogger log)
+    {
+        var settings = types.Get("settings");
+        var properties = settings?.PropertyTypes.Where(p => TrackingCode.Aliases.Contains(p.Alias)).Select(p => p.Key).ToList() ?? [];
+        if (settings is null || properties.Count != TrackingCode.Aliases.Length)
+        {
+            log.LogWarning("Tracking permissions skipped: settings or its Tracking & Code properties are missing; is the uSync import done?");
+            return;
+        }
+        var changed = 0;
+        foreach (var group in (await groups.GetAllAsync(0, 1000)).Items)
+        {
+            string[] verbs = group.Alias == Constants.Security.AdminGroupAlias ? ["Umb.Document.PropertyValue.Read", "Umb.Document.PropertyValue.Write"] : [""];
+            var missing = properties.Where(key => !group.GranularPermissions.Any(p => p is Umbraco.Cms.Core.Models.Membership.Permissions.DocumentPropertyValueGranularPermission
+                && p.Key == settings.Key && p.Permission.StartsWith($"{key}|", StringComparison.OrdinalIgnoreCase))).ToList();
+            if (missing.Count == 0) continue;
+            foreach (var key in missing)
+                foreach (var verb in verbs)
+                    group.GranularPermissions.Add(new Umbraco.Cms.Core.Models.Membership.Permissions.DocumentPropertyValueGranularPermission { Key = settings.Key, Permission = $"{key}|{verb}" });
+            var result = await groups.UpdateAsync(group, Constants.Security.SuperUserKey);
+            if (result.Success) changed++;
+            else log.LogWarning("Tracking permissions for {Group} failed: {Status}; the next start retries.", group.Alias, result.Status);
+        }
+        if (changed > 0) log.LogInformation("Tracking permissions: {Count} user groups updated.", changed);
+        else log.LogInformation("Tracking permissions skipped: every group has its entries.");
     }
 
     // docs/PLAN.md §9.1 R-B5 (Pflichtenheft A4): the user group `Redakteur`, created once (guard: no group with alias

@@ -69,8 +69,10 @@ builder.CreateUmbracoBuilder()
     .AddNotificationAsyncHandler<UnattendedInstallNotification, GermanAdmin>()
     .AddNotificationAsyncHandler<uSync.BackOffice.uSyncImportStartingNotification, HomeSnapshot>()   // §5.6: saves home's flat values before uSync drops them
     .AddUrlProvider<PreviewUrls>()   // §5.5: preview URLs on the Nuxt site; normal URLs stay with Umbraco's default provider
+    .AddNotificationHandler<ContentSavingNotification, TrackingCode>()   // §5.11: Tracking & Code — admins only, bad lines refused
     .Build();
 PreviewUrls.Check();   // throws before the host starts if token sign/verify disagrees with §5.5
+TrackingCode.Check();   // same for the §5.11 line rules the frontend re-applies
 // R-B10: keys on the umbraco-data volume, so rebuilding the api container keeps backoffice sign-ins, form and preview tokens.
 // ponytail: keys sit unencrypted on that volume (startup warns "No XML encryptor configured"); fine while only the host and
 // the api container can read it. Upgrade: .ProtectKeysWithCertificate(...) with a certificate supplied through the environment.
@@ -803,5 +805,87 @@ class PreviewUrls(IConfiguration config, Microsoft.Extensions.Options.IOptionsMo
         Expect(!Valid(key, token[..^1] + (token[^1] == 'A' ? 'B' : 'A'), now), "tampered signature accepted");
         Expect(!Valid("other-key", token, now), "foreign key accepted");
         Expect(!Valid(key, null, now) && !Valid(key, "", now) && !Valid(key, sig, now) && !Valid(key, "+" + token, now), "malformed token accepted");
+    }
+}
+
+// docs/PLAN.md §5.11 (R-B19): the "Tracking & Code" group on settings. Every save of a settings node is checked here and
+// refused with a German message naming the field and line (shown as a backoffice error toast). Parse rule, mirrored by the
+// frontend's settings reader: split on \n, trim each line, skip empty lines; line numbers count every line, empty ones too.
+// scriptVariables: NAME=Wert at the first '=', both sides trimmed, NAME ^[A-Z][A-Z0-9_]{0,39}$, Wert ≤ 200 chars.
+// scriptDomains: one host per line, ^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$ (lower case, no scheme, no path). customScript ≤ 20 000 chars.
+// Admins only, in two layers: Seeder.TrackingPermissions takes read and write on the three properties away from every other
+// user group, which hides the group in the backoffice. Umbraco 17.8.2 enforces those permissions in the UI only (the Management
+// API still returns the values and accepts writes, and a PUT without them clears them), so the guard below is the trust
+// boundary: when the saving backoffice user is not an Administrator, the three stored values are put back before the save.
+// Saves without a backoffice user (seeder, uSync, background jobs) pass unchanged.
+class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor security, IContentService contents, ILogger<TrackingCode> log)
+    : Umbraco.Cms.Core.Events.INotificationHandler<ContentSavingNotification>
+{
+    public static readonly string[] Aliases = ["scriptVariables", "customScript", "scriptDomains"];
+    public const int MaxScript = 20_000, MaxValue = 200;
+    static readonly Regex VarName = new(@"^[A-Z][A-Z0-9_]{0,39}$", RegexOptions.CultureInvariant);
+    static readonly Regex Host = new(@"^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$", RegexOptions.CultureInvariant);
+
+    public void Handle(ContentSavingNotification notification)
+    {
+        var user = security.BackOfficeSecurity?.CurrentUser;
+        foreach (var node in notification.SavedEntities.Where(c => c.ContentType.Alias == "settings"))
+        {
+            if (user is not null && !user.IsAdmin())
+            {
+                var stored = node.HasIdentity ? contents.GetById(node.Id) : null;   // a fresh copy of the saved draft, not this instance
+                var restored = 0;
+                foreach (var alias in Aliases)
+                {
+                    var before = stored?.GetValue<string>(alias);
+                    if ((before ?? "") == (node.GetValue<string>(alias) ?? "")) continue;
+                    node.SetValue(alias, before);
+                    restored++;
+                }
+                if (restored > 0) log.LogWarning("Tracking & Code: {Count} values from non-admin user {UserId} kept at their stored values.", restored, user.Id);
+            }
+            if (Problem(node.GetValue<string>("scriptVariables"), node.GetValue<string>("customScript"), node.GetValue<string>("scriptDomains")) is { } message)
+            {
+                notification.CancelOperation(new Umbraco.Cms.Core.Events.EventMessage("Tracking & Code", message, Umbraco.Cms.Core.Events.EventMessageType.Error));
+                return;
+            }
+        }
+    }
+
+    // The first problem as a German sentence, or null when all three fields are valid.
+    public static string? Problem(string? variables, string? script, string? domains)
+    {
+        foreach (var (no, line) in Lines(variables))
+        {
+            var eq = line.IndexOf('=');
+            if (eq < 0 || !VarName.IsMatch(line[..eq].Trim()))
+                return $"Variablen, Zeile {no} („{Short(line)}“): Erwartet wird NAME=Wert. NAME besteht aus Großbuchstaben, Ziffern und _, beginnt mit einem Buchstaben und hat höchstens 40 Zeichen.";
+            if (line[(eq + 1)..].Trim().Length > MaxValue)
+                return $"Variablen, Zeile {no} („{Short(line)}“): Der Wert hat mehr als {MaxValue} Zeichen.";
+        }
+        if ((script?.Length ?? 0) > MaxScript)
+            return $"Eigener Code: höchstens 20 000 Zeichen erlaubt, jetzt sind es {script!.Length}.";
+        foreach (var (no, line) in Lines(domains))
+            if (!Host.IsMatch(line))
+                return $"Erlaubte Domains, Zeile {no} („{Short(line)}“): Das ist keine gültige Domain. Erlaubt sind z. B. connect.facebook.net oder *.example.com – kleingeschrieben, ohne https:// und ohne Pfad.";
+        return null;
+    }
+
+    static IEnumerable<(int No, string Line)> Lines(string? text) =>
+        (text ?? "").Split('\n').Select((l, i) => (i + 1, l.Trim())).Where(l => l.Item2.Length > 0);
+
+    static string Short(string line) => line.Length <= 60 ? line : line[..60] + "…";
+
+    // Startup self-check (one runnable check per rule, no test project, §10): one bad and one good value per rule.
+    public static void Check()
+    {
+        void Expect(bool ok, string what) { if (!ok) throw new InvalidOperationException($"Tracking code self-check failed: {what}."); }
+        Expect(Problem("TEST_ID=abc123\n\n GA_ID = G-1 ", null, null) is null, "valid variables refused");
+        Expect(Problem("TEST_ID=abc\ntest_id=abc", null, null)?.Contains("Zeile 2") == true, "lower-case name accepted");
+        Expect(Problem("NOVALUE", null, null) is not null && Problem("A=" + new string('x', MaxValue + 1), null, null) is not null, "bad variable accepted");
+        Expect(Problem(null, new string('x', MaxScript), null) is null && Problem(null, new string('x', MaxScript + 1), null) is not null, "script cap");
+        Expect(Problem(null, null, "example.org\r\n*.example.com\r\nconnect.facebook.net") is null, "valid hosts refused");
+        Expect(Problem(null, null, "example.org\nhttps://evil.example/x")?.Contains("Zeile 2") == true
+            && Problem(null, null, "Example.org") is not null && Problem(null, null, "localhost") is not null, "bad host accepted");
     }
 }
