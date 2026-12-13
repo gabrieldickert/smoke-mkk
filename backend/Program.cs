@@ -164,15 +164,19 @@ if (vendonConfigured)
     builder.Services.AddHostedService(sp => new VendonPoller(sp.GetRequiredService<PublishedSite>(),
         sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ILogger<VendonPoller>>(),
         TimeSpan.FromSeconds(pollSeconds), stock, sp.GetRequiredService<ProductNodes>()));
-// §5.7 master-data sync (R-B8 = ST7): every 15 minutes, the first pass 2 minutes after start, through the same named client.
-// VENDON_SYNC_DELAY_SECONDS / VENDON_SYNC_SECONDS move both for a check (minimum 0 s / 60 s); production keeps the defaults.
+// §5.7 master-data sync (R-B8 = ST7): every 5 minutes (R-B20; was 15), the first pass 2 minutes after start, through the same
+// named client. VENDON_SYNC_DELAY_SECONDS / VENDON_SYNC_SECONDS move both for a check (minimum 0 s / 60 s); production keeps
+// the defaults. One instance, a singleton, so the backoffice button (VendonSyncController) shares the timer's semaphore.
 VendonSync.Check();   // throws before the host starts if the address parse, [NN]/label extraction or slug rule disagrees with §5.7
 var syncDelay = int.TryParse(cfg["VENDON_SYNC_DELAY_SECONDS"], out var sd) ? Math.Max(0, sd) : 120;
-var syncSeconds = int.TryParse(cfg["VENDON_SYNC_SECONDS"], out var ss) ? Math.Max(60, ss) : 900;
+var syncSeconds = int.TryParse(cfg["VENDON_SYNC_SECONDS"], out var ss) ? Math.Max(60, ss) : 300;
 if (vendonConfigured)
-    builder.Services.AddHostedService(sp => new VendonSync(sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<IContentService>(),
+{
+    builder.Services.AddSingleton(sp => new VendonSync(sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<IContentService>(),
         sp.GetRequiredService<IContentTypeService>(), sp.GetRequiredService<Umbraco.Cms.Core.Scoping.ICoreScopeProvider>(),
         sp.GetRequiredService<ILogger<VendonSync>>(), TimeSpan.FromSeconds(syncDelay), TimeSpan.FromSeconds(syncSeconds)));
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<VendonSync>());
+}
 
 var app = builder.Build();
 
@@ -421,6 +425,7 @@ record SearchProductDto(string Name, Category Category, int? PriceCents, Availab
 record SearchHitDto(int MachineId, List<SearchProductDto> Products);   // B10: a machine whose current stock matches a product search
 // §5.4 (R-B4).
 record FormTokenDto(string Token);
+record VendonSyncDto(int Changes);   // §5.7 "Manual pass" (R-B20): values written plus nodes created
 record FaultLocationDto(int Id, string Name, List<FaultMachineDto> Machines);
 record FaultMachineDto(int Number, string Label);
 
@@ -887,5 +892,32 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
         Expect(Problem(null, null, "example.org\r\n*.example.com\r\nconnect.facebook.net") is null, "valid hosts refused");
         Expect(Problem(null, null, "example.org\nhttps://evil.example/x")?.Contains("Zeile 2") == true
             && Problem(null, null, "Example.org") is not null && Problem(null, null, "localhost") is not null, "bad host accepted");
+    }
+}
+
+// docs/PLAN.md §5.7 "Manual pass" (R-B20): the Willkommen dashboard's "Jetzt mit Vendon abgleichen" button. A Management API
+// controller, so Umbraco's own backoffice bearer-token auth applies (ManagementApiControllerBase carries the BackOfficeAccess
+// policy: any signed-in backoffice user, Administrator and Redakteur alike; no token → 401). Route:
+// POST /umbraco/management/api/v1/smoke/vendon-sync → 200 {"changes": n} · 409 a pass is running · 503 Vendon not configured ·
+// 502 the pass was skipped because Vendon failed · 500 the pass threw or the document types are missing. Bodies carry no
+// detail, key, URL or Vendon field. The semaphore in VendonSync is the guard; the forms/login rate limiter does not apply.
+[Asp.Versioning.ApiVersion("1.0")]
+[Microsoft.AspNetCore.Mvc.ApiExplorerSettings(GroupName = "Smoke")]
+[Umbraco.Cms.Api.Management.Routing.VersionedApiBackOfficeRoute("smoke")]
+public class VendonSyncController : Umbraco.Cms.Api.Management.Controllers.ManagementApiControllerBase
+{
+    [Microsoft.AspNetCore.Mvc.HttpPost("vendon-sync")]
+    public async Task<Microsoft.AspNetCore.Mvc.IActionResult> Sync()
+    {
+        if (HttpContext.RequestServices.GetService<VendonSync>() is not { } sync)   // registered only with VENDON_API_KEY set
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable);
+        var outcome = await sync.ManualAsync();
+        return outcome switch
+        {
+            { Busy: true } => Problem(statusCode: StatusCodes.Status409Conflict),
+            { Failed: true } => Problem(statusCode: StatusCodes.Status500InternalServerError),
+            { Changes: { } n } => Ok(new VendonSyncDto(n)),
+            _ => Problem(statusCode: StatusCodes.Status502BadGateway),
+        };
     }
 }

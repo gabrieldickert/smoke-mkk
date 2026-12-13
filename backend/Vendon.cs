@@ -371,7 +371,7 @@ class ProductNodes(IContentService content, IContentTypeService types, ICoreScop
 }
 
 // docs/PLAN.md §5.7 (R-B8 = Pflichtenheft ST7, "keine Doppelpflege"): Vendon is the source of the master data it owns. Every
-// `interval` (15 min; the first pass `firstDelay` = 2 min after start) this reads Vendon's location and machine lists through
+// `interval` (5 min since R-B20; the first pass `firstDelay` = 2 min after start) this reads Vendon's location and machine lists through
 // the poller's named client and writes the Vendon-owned fields — location: vendonLocationId, street, postalCode, city, lat,
 // lng, vendonStatus; machine: number, vendonId, vendonName, vendonStatus. Those are Label (read-only) in the backoffice; every
 // other field is the editor's and is written only when the backend creates the node. Unknown machines become unpublished
@@ -382,6 +382,8 @@ class ProductNodes(IContentService content, IContentTypeService types, ICoreScop
 // Warning and the next try is `interval` later — a partial list never marks anything as gone.
 // ponytail: reads every location and machine node per pass (≈ 70); fine for thousands. A machine moved to another Vendon
 // location is only logged (§5.7); moving nodes automatically comes when that happens often.
+// R-B20 manual pass: ManualAsync runs one pass now for the backoffice button. One SemaphoreSlim(1) for both: the timer waits
+// for a running manual pass, a manual request while any pass runs is turned away at once (busy). The timer is not reset.
 class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeService types, ICoreScopeProvider scopes,
     ILogger<VendonSync> log, TimeSpan firstDelay, TimeSpan interval) : BackgroundService
 {
@@ -390,6 +392,11 @@ class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeS
     const int SuperUser = -1;
     const int PageSize = 100;
     readonly HashSet<string> logged = new(StringComparer.Ordinal);   // notes logged once per process
+    readonly SemaphoreSlim gate = new(1, 1);   // one pass at a time, timer and manual
+
+    // Outcome of a manual pass: Busy = another pass is running; Changes = values written + nodes created, null = skipped
+    // because Vendon failed or answered nothing usable; Failed = the pass threw or the document types are missing.
+    public record Outcome(bool Busy, int? Changes, bool Failed = false);
 
     // §5.7 "Vendon input": only these fields are read; every value is checked for its JSON type (untrusted input).
     record Page([property: JsonPropertyName("result")] List<JsonElement>? Result, [property: JsonPropertyName("paging")] Paging? Paging);
@@ -406,18 +413,44 @@ class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeS
             await Task.Delay(firstDelay, ct);
             while (true)
             {
+                await gate.WaitAsync(ct);
                 try { await PassAsync(ct); }
                 catch (Exception e) when (!ct.IsCancellationRequested) { log.LogWarning("Vendon sync pass failed: {Error}: {Message}", e.GetType().Name, e.Message); }
+                finally { gate.Release(); }
                 await Task.Delay(interval, ct);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
-    async Task PassAsync(CancellationToken ct)
+    // The backoffice button (§5.7 "Manual pass"). Not cancelled by the request: a started pass finishes (each Vendon call has
+    // the client's 10 s timeout), so a closed tab never leaves half a pass.
+    public async Task<Outcome> ManualAsync()
+    {
+        if (!await gate.WaitAsync(0)) return new(true, null);
+        try
+        {
+            log.LogInformation("Vendon sync: manual pass started from the backoffice.");
+            return await PassAsync(CancellationToken.None) switch
+            {
+                null => new(false, null),
+                < 0 => new(false, null, true),
+                var n => new(false, n),
+            };
+        }
+        catch (Exception e)
+        {
+            log.LogWarning("Vendon sync manual pass failed: {Error}: {Message}", e.GetType().Name, e.Message);
+            return new(false, null, true);
+        }
+        finally { gate.Release(); }
+    }
+
+    // Changes made (values written + nodes created); null = skipped because of Vendon; -1 = skipped, document types missing.
+    async Task<int?> PassAsync(CancellationToken ct)
     {
         var client = http.CreateClient("vendon");
-        if (await FetchAsync(client, "location", ct) is not { } locationRows || await FetchAsync(client, "machine", ct) is not { } machineRows) return;
+        if (await FetchAsync(client, "location", ct) is not { } locationRows || await FetchAsync(client, "machine", ct) is not { } machineRows) return null;
         var vLocations = new Dictionary<int, VLocation>();
         foreach (var l in locationRows.Select(ReadLocation).OfType<VLocation>()) vLocations.TryAdd(l.Id, l);
         var vMachines = new Dictionary<int, VMachine>();
@@ -431,9 +464,9 @@ class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeS
         if (vMachines.Count == 0)
         {
             log.LogWarning("Vendon sync: no Vendon machine with a [NN] prefix; pass skipped, nothing marked as gone.");
-            return;
+            return null;
         }
-        Apply(vLocations, vMachines);
+        return Apply(vLocations, vMachines);
     }
 
     // Every page of one list route (`?limit=&offset=`, paging.total); null = the pass is skipped (already logged).
@@ -490,7 +523,7 @@ class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeS
     };
 
     // One pass over the content tree, in one scope (one transaction, one cache refresh at the end).
-    void Apply(Dictionary<int, VLocation> vLocations, Dictionary<int, VMachine> vMachines)
+    int Apply(Dictionary<int, VLocation> vLocations, Dictionary<int, VMachine> vMachines)
     {
         var watch = Stopwatch.StartNew();
         var locationType = types.Get("location");
@@ -499,7 +532,7 @@ class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeS
         if (locationType?.PropertyTypeExists("vendonLocationId") != true || machineType?.PropertyTypeExists("vendonStatus") != true || list is null)
         {
             Once("types", () => log.LogWarning("Vendon sync skipped: location/machine document types without the §5.7 fields, or no locationList; is the uSync import done?"));
-            return;
+            return -1;
         }
         var allLocations = All(locationType.Id);
         var allMachines = All(machineType.Id);
@@ -617,6 +650,7 @@ class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeS
         scope.Complete();
         log.LogInformation("Vendon sync done: {Locations} Vendon locations, {Machines} numbered Vendon machines; {Changed} values changed, {Created} nodes created in {Elapsed:F1} s.",
             vLocations.Count, vMachines.Count, changed, created, watch.Elapsed.TotalSeconds);
+        return changed + created;
     }
 
     // Writes the owned values that differ; logs each; publishes again only a published node without a pending draft.
