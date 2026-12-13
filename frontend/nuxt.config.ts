@@ -59,9 +59,7 @@ export default defineNuxtConfig({
         { property: 'og:site_name', content: 'SMOKE' },
         { property: 'og:title', content: TITLE },
         { property: 'og:description', content: DESCRIPTION },
-        // ponytail: relative og:image; crawlers want an absolute URL — set the domain at deployment.
-        { property: 'og:image', content: '/logo.png' },
-        { name: 'twitter:card', content: 'summary' },
+        // og:image / twitter:card: app.vue (absolute URL needs the request origin, §5.10 "Share image").
       ],
       link: [
         { rel: 'icon', href: '/favicon.svg', type: 'image/svg+xml' },

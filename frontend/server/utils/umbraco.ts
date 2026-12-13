@@ -12,6 +12,7 @@ import type {
   HomeSection,
   JobContent,
   LegalContent,
+  MediaImage,
   NavLink,
   PageContent,
   SettingsContent,
@@ -164,13 +165,18 @@ function mapBanner(item: Item | undefined): BannerContent {
   const p = item?.properties ?? {}
   const l = (Array.isArray(p.link) ? p.link[0] : null) as Link | null
   const href = l ? `${l.url || l.route?.path || ''}${l.queryString ?? ''}` : ''
-  const m = (Array.isArray(p.image) ? p.image[0] : null) as Media | null
   return {
     text: str(p.text).trim(),
     link: SAFE_HREF.test(href) ? { href, newTab: l?.target === '_blank' } : null,
-    image:
-      m?.url?.startsWith('/') && m.width && m.height ? { url: m.url, width: m.width, height: m.height } : null,
+    image: media(p.image),
   }
+}
+
+// Single-image Media Picker: an array `[{ url, width, height, … }]` or null. The first item's
+// site-relative `/media/...` URL with its pixel size, or null.
+function media(v: unknown): MediaImage | null {
+  const m = (Array.isArray(v) ? v[0] : null) as Media | null
+  return m?.url?.startsWith('/') && m.width && m.height ? { url: m.url, width: m.width, height: m.height } : null
 }
 
 // §5.1: cached for 60 s at most, so a published edit shows within a minute. swr off: after 60 s
@@ -234,6 +240,7 @@ function mapPage(item: Item): PageContent | null {
       body: str((p.body as { markup?: unknown } | null)?.markup),
       metaTitle: str(p.metaTitle).trim(),
       metaDescription: str(p.metaDescription).trim(),
+      shareImage: media(p.shareImage),
     }
   }
   const form = mapFormPage(item)
@@ -250,6 +257,7 @@ function mapFormPage(item: Item): FormPageContent | null {
     intro: str((p.intro as { markup?: unknown } | null)?.markup),
     formKind,
     metaDescription: str(p.metaDescription),
+    shareImage: media(p.shareImage),
   }
 }
 

@@ -72,12 +72,19 @@ export interface LegalContent {
   body: string // rich text markup from the backoffice (trusted editors), rendered with v-html
 }
 
+// A single-image Media Picker item: site-relative `/media/...` URL (proxied to Umbraco), pixel size.
+export interface MediaImage {
+  url: string
+  width: number
+  height: number
+}
+
 // §5.3 A3 banner (R-F3): the first published `banner` node by sort order. `text` is mandatory in
 // the backoffice, so text "" means no banner is published now (the strip is not rendered).
 export interface BannerContent {
   text: string
   link: { href: string; newTab: boolean } | null // Multi URL Picker, max 1
-  image: { url: string; width: number; height: number } | null // Media Picker, single image
+  image: MediaImage | null // Media Picker, single image
 }
 
 // §5.4 formPage (R-F4): one of the four form pages, read by route. formKind decides the form.
@@ -87,6 +94,7 @@ export interface FormPageContent {
   intro: string // rich text markup (trusted editors), rendered with v-html
   formKind: FormPageKind
   metaDescription: string
+  shareImage: MediaImage | null // §5.10 "Share image": og:image / twitter:image
 }
 
 // §5.10 contentPage (R-F8): an editor page under the Startseite. heading = node name; metaTitle ""
@@ -96,6 +104,7 @@ export interface ContentPageContent {
   body: string // rich text markup (trusted editors), rendered with v-html
   metaTitle: string
   metaDescription: string
+  shareImage: MediaImage | null // §5.10 "Share image": og:image / twitter:image
 }
 
 // §5.10: GET /api/_content/page/{slug} answers by the node's type; any other type is 404.

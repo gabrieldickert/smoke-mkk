@@ -42,6 +42,19 @@ useSeoMeta({
   ogDescription: () => page.value?.metaDescription || undefined,
 })
 
+// §5.10 "Share image": the page's own picture, absolute; without one app.vue's /logo.png stays.
+const share = page.value.shareImage
+if (share) {
+  const image = useRequestURL().origin + share.url
+  useSeoMeta({
+    ogImage: image,
+    ogImageWidth: share.width,
+    ogImageHeight: share.height,
+    twitterImage: image,
+    twitterCard: 'summary_large_image',
+  })
+}
+
 const link =
   'rounded-md underline decoration-foreground/40 decoration-1 underline-offset-4 transition-colors duration-200 hover:decoration-primary'
 </script>
