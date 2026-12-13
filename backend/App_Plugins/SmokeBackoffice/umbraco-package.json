@@ -82,6 +82,22 @@
       }
     },
     {
+      "type": "mfaLoginProvider",
+      "alias": "Smoke.MfaProvider.Totp",
+      "name": "Smoke MKK Authenticator-App (TOTP)",
+      "forProviderName": "SmokeTotp",
+      "element": "/App_Plugins/SmokeBackoffice/totp-setup.js",
+      "meta": {
+        "label": "Authenticator-App"
+      }
+    },
+    {
+      "type": "backofficeEntryPoint",
+      "alias": "Smoke.TwoFactorRequired",
+      "name": "Smoke MKK mandatory two-factor sign-in",
+      "js": "/App_Plugins/SmokeBackoffice/two-factor-required.js"
+    },
+    {
       "type": "localization",
       "alias": "Smoke.Lang.DeDE",
       "name": "Smoke MKK German labels",

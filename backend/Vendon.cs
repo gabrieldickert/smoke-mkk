@@ -56,8 +56,9 @@ public enum Availability { Available, Low, SoldOut, Unknown }
 // The key lives only in the named client's Authorization header (Program.cs): never logged, never in a URL.
 // ponytail: 39 calls per pass around the clock; turn VENDON_POLL_SECONDS up if Vendon's quota complains, or fall back to
 // the B7 on-demand proxy (git history, commit "B7").
+// §5.17 NF11 (R-B26): every pass writes one SyncRun row (kind stock).
 class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPoller> log, TimeSpan interval,
-    ConcurrentDictionary<int, MachineStock> stock, ProductNodes products) : BackgroundService
+    ConcurrentDictionary<int, MachineStock> stock, ProductNodes products, SyncRuns runs) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -84,17 +85,24 @@ class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPo
     async Task PassAsync(CancellationToken ct)
     {
         var watch = Stopwatch.StartNew();
-        var machines = site.Machines().Select(m => (m.Number, m.VendonId)).Distinct().OrderBy(m => m.Number).ToList();
-        var client = http.CreateClient("vendon");
+        var started = DateTime.UtcNow;
+        var errors = new List<string>();
         var fetched = 0;
-        foreach (var (id, vendonId) in machines)
+        try
         {
-            var items = await FetchAsync(client, id, vendonId, ct);
-            if (items is null) continue;
-            stock[id] = new MachineStock(id, items.Count == 0 ? null : DateTime.UtcNow, items);
-            fetched++;
+            var machines = site.Machines().Select(m => (m.Number, m.VendonId)).Distinct().OrderBy(m => m.Number).ToList();
+            var client = http.CreateClient("vendon");
+            foreach (var (id, vendonId) in machines)
+            {
+                var items = await FetchAsync(client, id, vendonId, errors, ct);
+                if (items is null) continue;
+                stock[id] = new MachineStock(id, items.Count == 0 ? null : DateTime.UtcNow, items);
+                fetched++;
+            }
+            log.LogInformation("Vendon pass done: {Fetched}/{Machines} machines in {Elapsed:F1} s.", fetched, machines.Count, watch.Elapsed.TotalSeconds);
         }
-        log.LogInformation("Vendon pass done: {Fetched}/{Machines} machines in {Elapsed:F1} s.", fetched, machines.Count, watch.Elapsed.TotalSeconds);
+        catch (Exception e) when (!ct.IsCancellationRequested) { errors.Add($"pass failed: {e.GetType().Name}"); throw; }
+        finally { if (!ct.IsCancellationRequested) runs.Record(SyncRuns.Stock, started, errors.Count == 0, fetched, errors); }
 
         // §5.3: product nodes for new product keys, after the pass, over every list held (a machine whose fetch failed this
         // time still counts with its previous list). Own catch: a content-side failure never costs a stock refresh.
@@ -103,7 +111,7 @@ class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPo
     }
 
     // null = this fetch failed (already logged); the caller keeps the previous entry.
-    async Task<List<StockItem>?> FetchAsync(HttpClient client, int id, int vendonId, CancellationToken ct)
+    async Task<List<StockItem>?> FetchAsync(HttpClient client, int id, int vendonId, List<string> errors, CancellationToken ct)
     {
         try
         {
@@ -111,12 +119,14 @@ class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPo
             if (!response.IsSuccessStatusCode)
             {
                 log.LogWarning("Vendon answered {StatusCode} for machine {MachineId}.", (int)response.StatusCode, id);
+                errors.Add($"machine {id}: HTTP {(int)response.StatusCode}");
                 return null;
             }
             var products = (await response.Content.ReadFromJsonAsync<VendonProducts>(ct))?.Result;
             if (products is null)
             {
                 log.LogWarning("Vendon answered without a result list for machine {MachineId}.", id);
+                errors.Add($"machine {id}: no result list");
                 return null;
             }
             return Vendon.Map(products);
@@ -124,6 +134,7 @@ class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPo
         catch (Exception e) when ((e is HttpRequestException or TaskCanceledException or JsonException) && !ct.IsCancellationRequested)
         {
             log.LogWarning("Vendon request failed for machine {MachineId}: {Error}.", id, e.GetType().Name);
+            errors.Add($"machine {id}: {e.GetType().Name}");
             return null;
         }
     }
@@ -425,8 +436,9 @@ class ProductNodes(IContentService content, IContentTypeService types, ICoreScop
 // location is only logged (§5.7); moving nodes automatically comes when that happens often.
 // R-B20 manual pass: ManualAsync runs one pass now for the backoffice button. One SemaphoreSlim(1) for both: the timer waits
 // for a running manual pass, a manual request while any pass runs is turned away at once (busy). The timer is not reset.
+// §5.17 NF11 (R-B26): every pass, timer or manual, writes one SyncRun row (kind masterdata).
 class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeService types, ICoreScopeProvider scopes,
-    ILogger<VendonSync> log, TimeSpan firstDelay, TimeSpan interval) : BackgroundService
+    ILogger<VendonSync> log, TimeSpan firstDelay, TimeSpan interval, SyncRuns runs) : BackgroundService
 {
     public const string StatusNew = "Neu aus Vendon – wartet auf Freigabe";
     public const string StatusGone = "In Vendon nicht mehr vorhanden";
@@ -499,11 +511,33 @@ class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeS
         finally { gate.Release(); }
     }
 
-    // Values written; null = skipped because of Vendon; -1 = skipped, document types missing.
+    // Values written; null = skipped because of Vendon; -1 = skipped, document types missing. One SyncRun row per pass:
+    // Machines = numbered Vendon machines seen, Ok = the pass applied, Errors = why not (no keys, no URLs).
     async Task<int?> PassAsync(CancellationToken ct)
     {
+        var started = DateTime.UtcNow;
+        var errors = new List<string>();
+        int? result = null;
+        try { return result = await PassCoreAsync(errors, ct); }
+        catch (Exception e) when (!ct.IsCancellationRequested) { errors.Add($"pass failed: {e.GetType().Name}"); throw; }
+        finally
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                if (result is null && errors.Count == 0) errors.Add("pass skipped");
+                if (result < 0) errors.Add("document types missing");
+                runs.Record(SyncRuns.MasterData, started, result >= 0, lastMachines, errors);
+            }
+        }
+    }
+
+    int lastMachines;   // numbered Vendon machines of the running pass, for its SyncRun row
+
+    async Task<int?> PassCoreAsync(List<string> errors, CancellationToken ct)
+    {
+        lastMachines = 0;
         var client = http.CreateClient("vendon");
-        if (await FetchAsync(client, "location", ct) is not { } locationRows || await FetchAsync(client, "machine", ct) is not { } machineRows) return null;
+        if (await FetchAsync(client, "location", errors, ct) is not { } locationRows || await FetchAsync(client, "machine", errors, ct) is not { } machineRows) return null;
         var vLocations = new Dictionary<int, VLocation>();
         foreach (var l in locationRows.Select(ReadLocation).OfType<VLocation>()) vLocations.TryAdd(l.Id, l);
         var vMachines = new Dictionary<int, VMachine>();
@@ -514,16 +548,18 @@ class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeS
             else if (!vMachines.TryAdd(number, m))
                 Once($"dup {number} {m.Id}", () => log.LogWarning("Vendon sync: [{Number}] is listed twice in Vendon ({First}, {Second}); the first one counts.", number, vMachines[number].Id, m.Id));
         }
+        lastMachines = vMachines.Count;
         if (vMachines.Count == 0)
         {
             log.LogWarning("Vendon sync: no Vendon machine with a [NN] prefix; pass skipped, nothing marked as gone.");
+            errors.Add("no Vendon machine with a [NN] prefix");
             return null;
         }
         return Apply(vLocations, vMachines);
     }
 
     // Every page of one list route (`?limit=&offset=`, paging.total); null = the pass is skipped (already logged).
-    async Task<List<JsonElement>?> FetchAsync(HttpClient client, string route, CancellationToken ct)
+    async Task<List<JsonElement>?> FetchAsync(HttpClient client, string route, List<string> errors, CancellationToken ct)
     {
         var rows = new List<JsonElement>();
         try
@@ -534,23 +570,27 @@ class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeS
                 if (!response.IsSuccessStatusCode)
                 {
                     log.LogWarning("Vendon sync: {Route} answered {StatusCode}; pass skipped.", route, (int)response.StatusCode);
+                    errors.Add($"{route}: HTTP {(int)response.StatusCode}");
                     return null;
                 }
                 var body = await response.Content.ReadFromJsonAsync<Page>(ct);
                 if (body?.Result is null)
                 {
                     log.LogWarning("Vendon sync: {Route} answered without a result list; pass skipped.", route);
+                    errors.Add($"{route}: no result list");
                     return null;
                 }
                 rows.AddRange(body.Result);
                 if (body.Result.Count == 0 || rows.Count >= (body.Paging?.Total ?? 0)) return rows;
             }
             log.LogWarning("Vendon sync: {Route} has more than 100 pages; pass skipped.", route);
+            errors.Add($"{route}: more than 100 pages");
             return null;
         }
         catch (Exception e) when ((e is HttpRequestException or TaskCanceledException or JsonException) && !ct.IsCancellationRequested)
         {
             log.LogWarning("Vendon sync: {Route} request failed: {Error}; pass skipped.", route, e.GetType().Name);
+            errors.Add($"{route}: {e.GetType().Name}");
             return null;
         }
     }
@@ -846,6 +886,7 @@ class LocationMachines(IServiceProvider services, IContentService content, ICont
                 node.SetValue("vendonStatus", VendonSync.StatusNew);
                 content.Save(node, userId);
                 sync?.Claim(m.Number);
+                if (m.PictureUrl is { Length: > 0 }) services.GetService<VendonPhotos>()?.Trigger();   // §5.17 ST6: into the media library
                 log.LogInformation("Location picker: created machine {Node} ({Id}, Vendon {VendonId}) under {Parent} ({ParentId}), unpublished.", node.Name, node.Id, m.VendonId, location.Name, location.Id);
             }
     }
@@ -880,5 +921,252 @@ class LocationMachines(IServiceProvider services, IContentService content, ICont
         for (long page = 0, total = 1; page * 500 < total; page++)
             result.AddRange(content.GetPagedOfType(type.Id, page, 500, out total, scopes.CreateQuery<IContent>()));
         return result;
+    }
+}
+
+// docs/PLAN.md §5.17 NF11 (R-B26): one SyncRun row per stock pass (VendonPoller, Kind "stock") and per master-data pass
+// (VendonSync, Kind "masterdata"). Errors is plain text the pass composes itself — machine numbers, Vendon route names, HTTP
+// status codes and exception type names; never a key, a header, a URL or a Vendon payload. No UI: read it with SQL.
+// Rows older than 30 days are deleted with the first insert of each day.
+[NPoco.TableName(Table)]
+[NPoco.PrimaryKey("Id", AutoIncrement = true)]
+[NPoco.ExplicitColumns]
+public class SyncRunRow
+{
+    public const string Table = "SyncRun";
+
+    [NPoco.Column("Id")] [Umbraco.Cms.Infrastructure.Persistence.DatabaseAnnotations.PrimaryKeyColumn(AutoIncrement = true)] public int Id { get; set; }
+    [NPoco.Column("Kind")] [Umbraco.Cms.Infrastructure.Persistence.DatabaseAnnotations.Length(20)] public string Kind { get; set; } = "";
+    [NPoco.Column("StartedUtc")] public DateTime StartedUtc { get; set; }
+    [NPoco.Column("FinishedUtc")] public DateTime FinishedUtc { get; set; }
+    [NPoco.Column("Ok")] public bool Ok { get; set; }
+    [NPoco.Column("Machines")] public int Machines { get; set; }
+    [NPoco.Column("Errors")] [Umbraco.Cms.Infrastructure.Persistence.DatabaseAnnotations.SpecialDbType(Umbraco.Cms.Infrastructure.Persistence.DatabaseAnnotations.SpecialDbTypes.NVARCHARMAX)]
+    [Umbraco.Cms.Infrastructure.Persistence.DatabaseAnnotations.NullSetting(NullSetting = Umbraco.Cms.Infrastructure.Persistence.DatabaseAnnotations.NullSettings.Null)]
+    public string? Errors { get; set; }
+}
+
+// Own migration plan "SmokeMkk.SyncRun" (Mail.MigrateAsync runs it), so it does not depend on the conditional home step.
+public class CreateSyncRun(Umbraco.Cms.Infrastructure.Migrations.IMigrationContext context) : Umbraco.Cms.Infrastructure.Migrations.AsyncMigrationBase(context)
+{
+    protected override Task MigrateAsync()
+    {
+        if (!TableExists(SyncRunRow.Table)) Create.Table<SyncRunRow>().Do();
+        return Task.CompletedTask;
+    }
+}
+
+class SyncRuns(Umbraco.Cms.Infrastructure.Scoping.IScopeProvider scopes, ILogger<SyncRuns> log)
+{
+    public const string Stock = "stock", MasterData = "masterdata";
+    const int MaxErrors = 4000;
+    DateTime cleanedOn;
+
+    // Never throws: a database hiccup costs the row, not the pass (one Warning).
+    public void Record(string kind, DateTime startedUtc, bool ok, int machines, IReadOnlyCollection<string> errors)
+    {
+        try
+        {
+            var text = errors.Count == 0 ? null : string.Join("; ", errors);
+            if (text?.Length > MaxErrors) text = text[..MaxErrors];
+            var now = DateTime.UtcNow;
+            using var scope = scopes.CreateScope();
+            scope.Database.Insert(new SyncRunRow { Kind = kind, StartedUtc = startedUtc, FinishedUtc = now, Ok = ok, Machines = machines, Errors = text });
+            if (cleanedOn != now.Date)
+            {
+                scope.Database.Execute($"DELETE FROM [{SyncRunRow.Table}] WHERE [StartedUtc] < @0", now.AddDays(-30));
+                cleanedOn = now.Date;
+            }
+            scope.Complete();
+        }
+        catch (Exception e) { log.LogWarning("SyncRun row not written: {Error}.", e.GetType().Name); }
+    }
+}
+
+// docs/PLAN.md §5.17 ST6 (R-B26): Vendon machine photos move into the media library, so no visitor request goes to Vendon.
+// At every start (a "one-time" step that is idempotent: done machines have no pictureUrl left) and whenever the §5.14 picker
+// has created machines (Trigger), every machine node with a pictureUrl and no photo is handled: the URL must be an absolute
+// http(s) URL on cloud.vendon.net exactly (anything else is skipped with a Warning), it is fetched through the "vendonPhotos"
+// client (no Authorization header — the Vendon key never travels to an image URL —, no redirects, 20 s, at most 15 MB), must
+// decode as an image, and becomes an Image in the media folder "Automaten aus Vendon". The machine then gets `photo`, loses
+// `pictureUrl`, and is saved — and published again only if it was published without a pending draft (the sync's rule, §5.7),
+// so an editor's draft is never published. A machine that already has a photo is skipped. A failure is logged and the next
+// start (or trigger) retries.
+class VendonPhotos(IHttpClientFactory http, IContentService content, IContentTypeService types, IMediaService media,
+    Umbraco.Cms.Core.IO.MediaFileManager files, Umbraco.Cms.Core.PropertyEditors.MediaUrlGeneratorCollection urlGenerators,
+    Umbraco.Cms.Core.Strings.IShortStringHelper strings, IContentTypeBaseServiceProvider typeProvider, ICoreScopeProvider scopes,
+    ILogger<VendonPhotos> log) : BackgroundService
+{
+    public const string Folder = "Automaten aus Vendon";
+    public const string Host = "cloud.vendon.net";
+    const int SuperUser = -1;
+    const long MaxBytes = 15 * 1024 * 1024;
+    readonly System.Threading.Channels.Channel<bool> wake = System.Threading.Channels.Channel.CreateBounded<bool>(
+        new System.Threading.Channels.BoundedChannelOptions(1) { FullMode = System.Threading.Channels.BoundedChannelFullMode.DropWrite });
+
+    public void Trigger() => wake.Writer.TryWrite(true);
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        Trigger();
+        try
+        {
+            await foreach (var _ in wake.Reader.ReadAllAsync(ct))
+            {
+                try { await ImportAsync(ct); }
+                catch (Exception e) when (!ct.IsCancellationRequested) { log.LogWarning("Vendon photos: pass failed: {Error}: {Message}", e.GetType().Name, e.Message); }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    // §5.17 ST6 URL rule: absolute, http or https, host exactly cloud.vendon.net, no user info.
+    public static Uri? Allowed(string? url) =>
+        Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var u) && u.Scheme is "http" or "https"
+            && string.Equals(u.IdnHost, Host, StringComparison.OrdinalIgnoreCase) && u.UserInfo.Length == 0 ? u : null;
+
+    async Task ImportAsync(CancellationToken ct)
+    {
+        if (types.Get("machine") is not { } type || !type.PropertyTypeExists("photo") || !type.PropertyTypeExists("pictureUrl")) return;
+        var due = new List<IContent>();
+        for (long page = 0, total = 1; page * 500 < total; page++)
+            due.AddRange(content.GetPagedOfType(type.Id, page, 500, out total, scopes.CreateQuery<IContent>())
+                .Where(m => !m.Trashed && !string.IsNullOrWhiteSpace(m.GetValue<string>("pictureUrl")) && string.IsNullOrWhiteSpace(m.GetValue<string>("photo"))));
+        if (due.Count == 0) return;
+        var client = http.CreateClient("vendonPhotos");
+        int done = 0;
+        foreach (var machine in due)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Allowed(machine.GetValue<string>("pictureUrl")) is not { } url)
+            {
+                log.LogWarning("Vendon photos: {Node} ({Id}) has a pictureUrl that is not an http(s) URL on {Host}; skipped.", machine.Name, machine.Id, Host);
+                continue;
+            }
+            try
+            {
+                using var image = await DownloadAsync(client, url, ct);
+                if (image is null)
+                {
+                    log.LogWarning("Vendon photos: {Node} ({Id}): the picture is not a readable image up to 15 MB; retried on the next start.", machine.Name, machine.Id);
+                    continue;
+                }
+                var item = media.CreateMedia(machine.Name ?? $"Automat {machine.GetValue<int>("number")}", FolderId(), Umbraco.Cms.Core.Constants.Conventions.MediaTypes.Image, SuperUser);
+                var fileName = Path.GetFileName(url.AbsolutePath) is { Length: > 0 and <= 100 } f && Regex.IsMatch(f, @"^[A-Za-z0-9._-]+$") ? f : $"automat-{machine.Id}.jpg";
+                item.SetValue(files, urlGenerators, strings, typeProvider, Umbraco.Cms.Core.Constants.Conventions.Media.File, fileName, image, null, null);
+                if (media.Save(item, SuperUser) is { Success: false } saved)
+                {
+                    log.LogWarning("Vendon photos: {Node} ({Id}): media not saved: {Result}.", machine.Name, machine.Id, saved.Result?.Result);
+                    continue;
+                }
+                var republish = machine.Published && !machine.Edited;   // read before SetValue: an editor's pending draft stays a draft
+                machine.SetValue("photo", JsonSerializer.Serialize(new[] { new { key = Guid.NewGuid(), mediaKey = item.Key, mediaTypeAlias = "Image", crops = Array.Empty<object>(), focalPoint = (object?)null } }));
+                machine.SetValue("pictureUrl", null);
+                content.Save(machine, SuperUser);
+                if (republish && content.Publish(machine, ["*"], SuperUser) is { Success: false } result)
+                    log.LogWarning("Vendon photos: {Node} ({Id}) saved but not published again: {Result}.", machine.Name, machine.Id, result.Result);
+                log.LogInformation("Vendon photos: {Node} ({Id}) now uses media {MediaId}; pictureUrl cleared{Published}.", machine.Name, machine.Id, item.Id, republish ? ", published again" : "");
+                done++;
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested)
+            {
+                log.LogWarning("Vendon photos: {Node} ({Id}) failed: {Error}; retried on the next start.", machine.Name, machine.Id, e.GetType().Name);
+            }
+        }
+        log.LogInformation("Vendon photos: {Done}/{Due} machines imported.", done, due.Count);
+    }
+
+    // The picture as a seekable stream, or null when it is not 200, too large, or not an image ImageSharp can decode.
+    async Task<MemoryStream?> DownloadAsync(HttpClient client, Uri url, CancellationToken ct)
+    {
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaxBytes) return null;
+        await using var body = await response.Content.ReadAsStreamAsync(ct);
+        var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        for (int n; (n = await body.ReadAsync(chunk, ct)) > 0;)
+        {
+            buffer.Write(chunk, 0, n);
+            if (buffer.Length > MaxBytes) { await buffer.DisposeAsync(); return null; }
+        }
+        buffer.Position = 0;
+        try { SixLabors.ImageSharp.Image.Identify(buffer); }
+        catch (Exception e) when (e is SixLabors.ImageSharp.ImageFormatException or SixLabors.ImageSharp.UnknownImageFormatException or NotSupportedException)
+        { await buffer.DisposeAsync(); return null; }
+        buffer.Position = 0;
+        return buffer;
+    }
+
+    // The root media folder "Automaten aus Vendon", created on first use.
+    int FolderId()
+    {
+        if (media.GetRootMedia().FirstOrDefault(m => m.ContentType.Alias == Umbraco.Cms.Core.Constants.Conventions.MediaTypes.Folder && m.Name == Folder) is { } existing)
+            return existing.Id;
+        var folder = media.CreateMedia(Folder, Umbraco.Cms.Core.Constants.System.Root, Umbraco.Cms.Core.Constants.Conventions.MediaTypes.Folder, SuperUser);
+        media.Save(folder, SuperUser);
+        return folder.Id;
+    }
+}
+
+// docs/PLAN.md §5.17 ST6 (R-B26) upload limit: an image original whose long side is over 2400 px is downscaled to 2400 px
+// (aspect kept, EXIF orientation applied, same format) when the media item is saved with a new file — editor uploads and the
+// Vendon import alike. Umbraco's imaging still resizes on delivery. umbracoWidth/Height/Bytes are set to the new file.
+// A file that cannot be read or decoded is left as it is (one Warning); the save always goes on. SVG and other non-raster
+// files are not touched.
+class MediaDownscale(Umbraco.Cms.Core.IO.MediaFileManager files, ILogger<MediaDownscale> log)
+    : Umbraco.Cms.Core.Events.INotificationHandler<Umbraco.Cms.Core.Notifications.MediaSavingNotification>
+{
+    public const int MaxSide = 2400;
+    static readonly HashSet<string> Raster = new([".jpg", ".jpeg", ".png", ".webp", ".gif"], StringComparer.OrdinalIgnoreCase);
+
+    public void Handle(Umbraco.Cms.Core.Notifications.MediaSavingNotification notification)
+    {
+        foreach (var item in notification.SavedEntities)
+        {
+            if (!item.Properties.TryGetValue(Umbraco.Cms.Core.Constants.Conventions.Media.File, out var property) || property is null || !property.IsDirty()) continue;
+            if (Src(item.GetValue(Umbraco.Cms.Core.Constants.Conventions.Media.File)) is not { Length: > 0 } src || !Raster.Contains(Path.GetExtension(src))) continue;
+            try
+            {
+                var path = files.FileSystem.GetRelativePath(src);
+                using var output = new MemoryStream();
+                int width, height;
+                using (var input = files.FileSystem.OpenFile(path))
+                using (var image = SixLabors.ImageSharp.Image.Load(input))
+                {
+                    if (Math.Max(image.Width, image.Height) <= MaxSide) continue;
+                    var format = image.Metadata.DecodedImageFormat ?? SixLabors.ImageSharp.Formats.Jpeg.JpegFormat.Instance;
+                    SixLabors.ImageSharp.Processing.ProcessingExtensions.Mutate(image, x => SixLabors.ImageSharp.Processing.ResizeExtensions.Resize(
+                        SixLabors.ImageSharp.Processing.AutoOrientExtensions.AutoOrient(x),
+                        new SixLabors.ImageSharp.Processing.ResizeOptions { Mode = SixLabors.ImageSharp.Processing.ResizeMode.Max, Size = new SixLabors.ImageSharp.Size(MaxSide, MaxSide) }));
+                    SixLabors.ImageSharp.ImageExtensions.Save(image, output, format);
+                    (width, height) = (image.Width, image.Height);
+                }
+                output.Position = 0;
+                files.FileSystem.AddFile(path, output, true);
+                if (item.HasProperty(Umbraco.Cms.Core.Constants.Conventions.Media.Width)) item.SetValue(Umbraco.Cms.Core.Constants.Conventions.Media.Width, width);
+                if (item.HasProperty(Umbraco.Cms.Core.Constants.Conventions.Media.Height)) item.SetValue(Umbraco.Cms.Core.Constants.Conventions.Media.Height, height);
+                if (item.HasProperty(Umbraco.Cms.Core.Constants.Conventions.Media.Bytes)) item.SetValue(Umbraco.Cms.Core.Constants.Conventions.Media.Bytes, output.Length);
+                log.LogInformation("Media {Name}: original downscaled to {Width}×{Height} (long side ≤ {Max} px).", item.Name, width, height, MaxSide);
+            }
+            catch (Exception e)
+            {
+                log.LogWarning("Media {Name}: original not downscaled: {Error}.", item.Name, e.GetType().Name);
+            }
+        }
+    }
+
+    // umbracoFile is ImageCropper JSON {"src": "/media/…"} (or a plain path for an upload field, or the in-memory value object).
+    static string? Src(object? value)
+    {
+        if (value is Umbraco.Cms.Core.PropertyEditors.ValueConverters.ImageCropperValue cropper) return cropper.Src;
+        if (value is not string s || string.IsNullOrWhiteSpace(s)) return null;
+        s = s.Trim();
+        if (!s.StartsWith('{')) return s;
+        try
+        {
+            using var doc = JsonDocument.Parse(s);
+            return doc.RootElement.TryGetProperty("src", out var src) && src.ValueKind == JsonValueKind.String ? src.GetString() : null;
+        }
+        catch (JsonException) { return null; }
     }
 }

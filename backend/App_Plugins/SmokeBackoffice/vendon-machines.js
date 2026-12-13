@@ -1,10 +1,11 @@
-// "Automaten aus Vendon" property editor UI on `location` (docs/PLAN.md §5.14, ticket R-B23; copy verbatim from §5.14).
+// "Automaten aus Vendon" property editor UI on `location` (docs/PLAN.md §5.14, tickets R-B23/R-B26; copy verbatim from §5.14).
+// One line per machine: the Vendon name as is (it already carries [NN] and the address, R-B26).
 // Lists the Vendon machines no location has yet (GET /umbraco/management/api/v1/smoke/vendon-machines/unassigned, the
 // backoffice token as in the welcome dashboard) as checkboxes. The value is the checked numbers, e.g. [40, 41]. The server
 // (LocationMachines in Vendon.cs) creates the unpublished machine children on save, fills the address and clears the value;
 // when the value goes back to empty after a save, the list is fetched again, so the created machines drop out.
 import { UmbLitElement } from '@umbraco-cms/backoffice/lit-element';
-import { html, css, nothing } from '@umbraco-cms/backoffice/external/lit';
+import { html, css } from '@umbraco-cms/backoffice/external/lit';
 import { UMB_AUTH_CONTEXT } from '@umbraco-cms/backoffice/auth';
 import { UmbChangeEvent } from '@umbraco-cms/backoffice/event';
 
@@ -16,13 +17,15 @@ export default class SmokeVendonMachinesElement extends UmbLitElement {
     config: { attribute: false },
     readonly: { type: Boolean },
     _machines: { state: true },
+    _failed: { state: true },
   };
 
   #auth;
 
   constructor() {
     super();
-    this._machines = null; // null = not loaded (or failed): nothing is shown
+    this._machines = null; // null = loading (or failed, see _failed)
+    this._failed = false;
     this.consumeContext(UMB_AUTH_CONTEXT, (auth) => {
       this.#auth = auth;
       this.#load();
@@ -34,12 +37,16 @@ export default class SmokeVendonMachinesElement extends UmbLitElement {
   }
 
   async #load() {
+    this._machines = null;
+    this._failed = false;
     try {
       const token = await this.#auth?.getLatestToken();
       const res = await fetch(LIST_URL, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } });
-      this._machines = res.ok ? await res.json() : null;
+      const list = res.ok ? await res.json() : null;
+      if (Array.isArray(list)) this._machines = list;
+      else this._failed = true;
     } catch {
-      this._machines = null;
+      this._failed = true;
     }
   }
 
@@ -62,13 +69,14 @@ export default class SmokeVendonMachinesElement extends UmbLitElement {
   `;
 
   render() {
-    if (!this._machines) return nothing;
+    if (this._failed) return html`<p class="empty" role="alert">Die Liste konnte nicht geladen werden.</p>`;
+    if (!this._machines) return html`<p class="empty" role="status">Lade Automaten aus Vendon …</p>`;
     if (this._machines.length === 0) return html`<p class="empty">Alle Automaten aus Vendon sind einem Standort zugeordnet.</p>`;
     const checked = this.#checked;
     return html`<ul>
       ${this._machines.map((m) => html`<li>
         <uui-checkbox
-          label=${`[${m.number}] ${m.name} · ${m.address}`}
+          label=${m.name}
           ?checked=${checked.includes(m.number)}
           ?disabled=${this.readonly}
           @change=${(e) => this.#toggle(m.number, e.target.checked)}></uui-checkbox>

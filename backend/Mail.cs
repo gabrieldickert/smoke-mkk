@@ -159,6 +159,12 @@ static class Mail
                 .LogWarning("Home sections step postponed: home.sections or its element types missing; is the uSync import done?");
         await upgrader.ExecuteAsync(services.GetRequiredService<IMigrationPlanExecutor>(),
             services.GetRequiredService<ICoreScopeProvider>(), keyValues);
+
+        // §5.17 NF11 (R-B26): the SyncRun table, its own plan (independent of the conditional home step above).
+        var syncRun = new MigrationPlan("SmokeMkk.SyncRun");
+        syncRun.From(string.Empty).To<CreateSyncRun>("sync-run-1");
+        await new Upgrader(syncRun).ExecuteAsync(services.GetRequiredService<IMigrationPlanExecutor>(),
+            services.GetRequiredService<ICoreScopeProvider>(), keyValues);
     }
 
     // §5.4: every control character (CR, LF, tab and the rest) and the Unicode line/paragraph separators become a space, so a

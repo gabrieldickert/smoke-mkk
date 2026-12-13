@@ -40,6 +40,40 @@ public static class Seeder
         Forms(content, types, log);
         await EditorGroup(services.GetRequiredService<IUserGroupService>(), services.GetRequiredService<IShortStringHelper>(), log);
         await TrackingPermissions(services.GetRequiredService<IUserGroupService>(), types, log);
+        await SettingsPermissions(services.GetRequiredService<IUserGroupService>(), types, log);
+    }
+
+    public const string EditorGroupAlias = "redakteur";
+
+    // docs/PLAN.md §5.17 A4 (R-B26): on `settings` a Redakteur may change only stockLowPercent. Same mechanism as
+    // TrackingPermissions: the group `redakteur` gets a read-only entry ("{property key}|Umb.Document.PropertyValue.Read") for
+    // every other settings property that has no entry for it yet (the three Tracking & Code ones already have "none"), and
+    // explicit read + write on stockLowPercent. UI only in 17.8.2; the server-side guard is in TrackingCode (Program.cs).
+    // A property added to settings later gets its read-only entry on the next start; an Administrator's own change to an
+    // existing entry is kept.
+    static async Task SettingsPermissions(IUserGroupService groups, IContentTypeService types, ILogger log)
+    {
+        var settings = types.Get("settings");
+        var group = await groups.GetAsync(EditorGroupAlias);
+        if (settings is null || group is null || !settings.PropertyTypeExists(TrackingCode.EditorWritable))
+        {
+            log.LogWarning("Settings permissions skipped: settings, stockLowPercent or the redakteur group missing.");
+            return;
+        }
+        var added = 0;
+        foreach (var property in settings.CompositionPropertyTypes)
+        {
+            if (group.GranularPermissions.Any(p => p is Umbraco.Cms.Core.Models.Membership.Permissions.DocumentPropertyValueGranularPermission
+                    && p.Key == settings.Key && p.Permission.StartsWith($"{property.Key}|", StringComparison.OrdinalIgnoreCase))) continue;
+            string[] verbs = property.Alias == TrackingCode.EditorWritable ? ["Umb.Document.PropertyValue.Read", "Umb.Document.PropertyValue.Write"] : ["Umb.Document.PropertyValue.Read"];
+            foreach (var verb in verbs)
+                group.GranularPermissions.Add(new Umbraco.Cms.Core.Models.Membership.Permissions.DocumentPropertyValueGranularPermission { Key = settings.Key, Permission = $"{property.Key}|{verb}" });
+            added++;
+        }
+        if (added == 0) { log.LogInformation("Settings permissions skipped: redakteur has its entries."); return; }
+        var result = await groups.UpdateAsync(group, Constants.Security.SuperUserKey);
+        if (result.Success) log.LogInformation("Settings permissions: {Count} settings properties set for redakteur.", added);
+        else log.LogWarning("Settings permissions for redakteur failed: {Status}; the next start retries.", result.Status);
     }
 
     // docs/PLAN.md §5.11 (R-B19): the settings group "Tracking & Code" is for Administrators only, through Umbraco 17's granular

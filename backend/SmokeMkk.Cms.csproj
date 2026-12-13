@@ -19,4 +19,10 @@
     <PackageReference Include="uSync" Version="17.6.4" />
   </ItemGroup>
 
+  <!-- docs/PLAN.md §5.17 B2 (R-B26): after every build, run the startup self-checks (Program.cs, before the host is built)
+       and fail the build on a non-zero exit. Skipped in IDE design-time builds. -->
+  <Target Name="SmokeSelfCheck" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="dotnet &quot;$(TargetPath)&quot; --self-check" />
+  </Target>
+
 </Project>

@@ -20,6 +20,16 @@ using Umbraco.Cms.Core.Services;
 using Umbraco.Cms.Core.Services.Navigation;
 using Umbraco.Extensions;
 
+// §5.17 B2 (R-B26): every startup self-check runs first, before the host is built; a mismatch throws and the process exits
+// non-zero. With --self-check the process stops here: the SmokeSelfCheck target in the csproj runs that after every build, so a
+// broken rule fails `dotnet build` (and the Docker publish) instead of the next start. No test project (§10).
+SelfChecks();
+if (args.Contains("--self-check"))
+{
+    Console.WriteLine("Smoke MKK self-check passed.");
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Secrets come only from the environment (.env via scripts/dev.ps1, compose) and are mapped onto Umbraco's keys in memory,
@@ -72,9 +82,14 @@ builder.CreateUmbracoBuilder()
     .AddNotificationHandler<ContentSavingNotification, TrackingCode>()   // §5.11: Tracking & Code — admins only, bad lines refused
     .AddNotificationHandler<ContentSavingNotification, LocationMachines>()   // §5.14: picked Vendon machines → address, slug, validation
     .AddNotificationHandler<ContentSavedNotification, LocationMachines>()   // §5.14: … and the unpublished machine children
+    .AddNotificationHandler<MediaSavingNotification, MediaDownscale>()   // §5.17 ST6: originals over 2400 px downscaled on save
     .Build();
-PreviewUrls.Check();   // throws before the host starts if token sign/verify disagrees with §5.5
-TrackingCode.Check();   // same for the §5.11 line rules the frontend re-applies
+// §5.17 A4 (R-B26): TOTP two-factor sign-in for backoffice users through Umbraco's own provider interface (own RFC 6238 code,
+// no package). UMBRACO_REQUIRE_2FA=true (compose) makes it mandatory: TwoFactorRequired blocks the Management API for a
+// signed-in user without 2FA except what the setup needs, and the SmokeBackoffice entry point opens the setup. Default false.
+new Umbraco.Cms.Core.Security.BackOfficeIdentityBuilder(builder.Services).AddTwoFactorProvider<SmokeTotpProvider>(SmokeTotpProvider.Name);
+builder.Services.AddSingleton(new TwoFactorPolicy(bool.TryParse(cfg["UMBRACO_REQUIRE_2FA"], out var require2fa) && require2fa));
+builder.Services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(o => o.Filters.Add<TwoFactorRequired>());
 // R-B10: keys on the umbraco-data volume, so rebuilding the api container keeps backoffice sign-ins, form and preview tokens.
 // ponytail: keys sit unencrypted on that volume (startup warns "No XML encryptor configured"); fine while only the host and
 // the api container can read it. Upgrade: .ProtectKeysWithCertificate(...) with a certificate supplied through the environment.
@@ -88,7 +103,6 @@ builder.Services.AddProblemDetails();
 builder.Services.AddSingleton<PublishedSite>();
 
 // §5.4 forms and mail queue (K5–K10).
-Mail.Check();   // throws before the host starts if subject sanitising or the retry schedule disagrees with §5.4
 builder.Services.AddSingleton<FormTokens>();
 builder.Services.AddSingleton<FaultSites>();
 builder.Services.AddSingleton<MailQueue>();
@@ -141,7 +155,6 @@ builder.Services.Configure<ForwardedHeadersOptions>(o =>
 var vendonKey = cfg["VENDON_API_KEY"];
 var vendonConfigured = !string.IsNullOrWhiteSpace(vendonKey);
 var pollSeconds = int.TryParse(cfg["VENDON_POLL_SECONDS"], out var s) ? Math.Max(10, s) : 60;
-Vendon.CheckAvailability();   // B12: throws before the host starts if the rule disagrees with the Lastenheft cases
 var vendonBaseUrl = cfg["VENDON_BASE_URL"];
 if (string.IsNullOrWhiteSpace(vendonBaseUrl)) vendonBaseUrl = "https://cloud.vendon.net/rest/v1.9.0/";
 if (!vendonBaseUrl.EndsWith('/')) vendonBaseUrl += "/";   // relative "machine/{id}/products" must append, not replace the last segment
@@ -157,26 +170,34 @@ builder.Services.AddHttpClient("vendon", c =>
     })
     .RedactLoggedHeaders(["Authorization"]);   // the factory's handler logs headers at Trace; never the key, even then
 
+// §5.17 ST6 (R-B26): Vendon machine pictures → media library. Its own client: no Authorization header (the key never goes to an
+// image URL), no redirects (the host rule cannot be bypassed), 20 s. Runs with or without VENDON_API_KEY.
+builder.Services.AddHttpClient("vendonPhotos", c => c.Timeout = TimeSpan.FromSeconds(20))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddSingleton<VendonPhotos>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<VendonPhotos>());
+
 // The poller's dictionary (docs/PLAN.md §4.2 "Vendon poll"): machine number → the last list fetched from Vendon, still in
 // Vendon's terms; the routes below project it per request (§5.3 visibility, L5 switches, editor fields).
 var stock = new ConcurrentDictionary<int, MachineStock>();
 builder.Services.AddSingleton(stock);
 builder.Services.AddSingleton<ProductNodes>();
+builder.Services.AddSingleton<SyncRuns>();   // §5.17 NF11: one SyncRun row per stock and master-data pass
 if (vendonConfigured)
     builder.Services.AddHostedService(sp => new VendonPoller(sp.GetRequiredService<PublishedSite>(),
         sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ILogger<VendonPoller>>(),
-        TimeSpan.FromSeconds(pollSeconds), stock, sp.GetRequiredService<ProductNodes>()));
+        TimeSpan.FromSeconds(pollSeconds), stock, sp.GetRequiredService<ProductNodes>(), sp.GetRequiredService<SyncRuns>()));
 // §5.7 master-data sync (R-B8 = ST7): every 5 minutes (R-B20; was 15), the first pass 2 minutes after start, through the same
 // named client. VENDON_SYNC_DELAY_SECONDS / VENDON_SYNC_SECONDS move both for a check (minimum 0 s / 60 s); production keeps
 // the defaults. One instance, a singleton, so the backoffice button (VendonSyncController) shares the timer's semaphore.
-VendonSync.Check();   // throws before the host starts if the address parse, [NN]/label extraction or slug rule disagrees with §5.7
 var syncDelay = int.TryParse(cfg["VENDON_SYNC_DELAY_SECONDS"], out var sd) ? Math.Max(0, sd) : 120;
 var syncSeconds = int.TryParse(cfg["VENDON_SYNC_SECONDS"], out var ss) ? Math.Max(60, ss) : 300;
 if (vendonConfigured)
 {
     builder.Services.AddSingleton(sp => new VendonSync(sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<IContentService>(),
         sp.GetRequiredService<IContentTypeService>(), sp.GetRequiredService<Umbraco.Cms.Core.Scoping.ICoreScopeProvider>(),
-        sp.GetRequiredService<ILogger<VendonSync>>(), TimeSpan.FromSeconds(syncDelay), TimeSpan.FromSeconds(syncSeconds)));
+        sp.GetRequiredService<ILogger<VendonSync>>(), TimeSpan.FromSeconds(syncDelay), TimeSpan.FromSeconds(syncSeconds),
+        sp.GetRequiredService<SyncRuns>()));
     builder.Services.AddHostedService(sp => sp.GetRequiredService<VendonSync>());
 }
 
@@ -206,6 +227,28 @@ app.UseUmbraco()
 
 await app.RunAsync();
 
+// The startup self-checks (B2): the one runnable check per rule, each throws InvalidOperationException naming what failed.
+static void SelfChecks()
+{
+    PreviewUrls.Check();          // §5.5 token sign/verify
+    TrackingCode.Check();         // §5.11 line rules the frontend re-applies
+    Mail.Check();                 // §5.4 subject sanitising, address check, retry schedule
+    Vendon.CheckAvailability();   // B12 traffic light against the Lastenheft cases
+    VendonSync.Check();           // §5.7 address parse, [NN]/label, slug rule
+    Totp.Check();                 // §5.17 A4 RFC 6238 test vectors, ±1 step window, Base32
+    if (VendonPhotos.Allowed("https://cloud.vendon.net/images/vending_pic/1_large.jpg") is null
+        || VendonPhotos.Allowed("http://CLOUD.vendon.net/x.jpg") is null
+        || VendonPhotos.Allowed("https://cloud.vendon.net.evil.example/x.jpg") is not null
+        || VendonPhotos.Allowed("https://user@cloud.vendon.net/x.jpg") is not null
+        || VendonPhotos.Allowed("ftp://cloud.vendon.net/x.jpg") is not null
+        || VendonPhotos.Allowed("/images/x.jpg") is not null)
+        throw new InvalidOperationException("Vendon photo self-check failed: §5.17 ST6 host rule.");
+    if (PublishedSite.RouteUrl("Poststraße 33", "63607", "Wächtersbach")
+            != "https://www.google.com/maps/dir/?api=1&destination=Poststra%C3%9Fe%2033%2C%2063607%20W%C3%A4chtersbach"
+        || PublishedSite.RouteUrl("", "", "") is not null)
+        throw new InvalidOperationException("Route link self-check failed: §5.17 ST4 URL.");
+}
+
 // docs/PLAN.md §5. Explicit routes outrank Umbraco's catch-all content route.
 void MapApi(IEndpointRouteBuilder api)
 {
@@ -229,15 +272,16 @@ void MapApi(IEndpointRouteBuilder api)
             site.Locations()
                 .Select(l => (Node: l, Machines: site.Machines(l)
                     .OrderBy(m => m.Label, StringComparer.Ordinal).ThenBy(m => m.Number)
-                    .Select(m => new MachineDto(m.Number, m.Label, PublishedSite.Photo(m.Node) ?? PublishedSite.Text(m.Node, "pictureUrl")))
+                    .Select(m => new MachineDto(m.Number, m.Label, PublishedSite.Photo(m.Node)))
                     .ToList()))
                 .Where(l => l.Machines.Count > 0)
                 .OrderBy(l => l.Node.Name, PublishedSite.German)
+                .Select(l => (l.Node, l.Machines, Street: PublishedSite.Text(l.Node, "street") ?? "",
+                    PostalCode: PublishedSite.Text(l.Node, "postalCode") ?? "", City: PublishedSite.Text(l.Node, "city") ?? ""))
                 .Select(l => new LocationDto(l.Node.Id, PublishedSite.Text(l.Node, "slug") ?? "", l.Node.Name,
-                    PublishedSite.Text(l.Node, "street") ?? "", PublishedSite.Text(l.Node, "postalCode") ?? "",
-                    PublishedSite.Text(l.Node, "city") ?? "",
+                    l.Street, l.PostalCode, l.City,
                     (double)PublishedSite.Value<decimal>(l.Node, "lat"), (double)PublishedSite.Value<decimal>(l.Node, "lng"),
-                    PublishedSite.Text(l.Node, "googleMapsUrl"), l.Machines,
+                    PublishedSite.RouteUrl(l.Street, l.PostalCode, l.City), l.Machines,
                     PublishedSite.Text(l.Node, "note"), PublishedSite.Access(l.Node), PublishedSite.Photo(l.Node),
                     PublishedSite.OpeningHours(l.Node)))
                 .ToList())
@@ -429,7 +473,7 @@ record LocationDto(int Id, string Slug, string Name, string Street, string Posta
 record OpeningHoursDto(List<string> Days, string From, string To);
 record AccessDto(AccessKind Kind, string? Text);   // ST8; null on the location when the editor chose no kind
 enum AccessKind { Always, OpeningHours, Other }
-record MachineDto(int Id, string Label, string? PictureUrl);   // the uploaded photo first, else the Vendon URL text field
+record MachineDto(int Id, string Label, string? PictureUrl);   // §5.17 ST6 (R-B26): the photo (site-relative, signed) or null; never a Vendon URL
 // §5.3 (R-B3): L5 nulls (availability, priceCents; selections []), imageUrl, the editor's name and category, chips.
 record CategoryInfoDto(Category Key, string Name);   // name = the category node's name (B9)
 record InventoryItemDto(string ProductKey, string Name, Category Category, Availability? Availability, int? PriceCents, List<int> Selections,
@@ -722,6 +766,12 @@ class PublishedSite(IDocumentNavigationQueryService nav, IPublishedContentCache 
     public static string? Text(IPublishedElement node, string alias) =>
         Value<string>(node, alias) is { } t && !string.IsNullOrWhiteSpace(t) ? t.Trim() : null;
 
+    // §5.17 ST4 (R-B26): the route link is built from the address for every location; the editor field googleMapsUrl is no
+    // longer read. Null only when the address is empty (a location Vendon has not filled yet).
+    public static string? RouteUrl(string street, string postalCode, string city) =>
+        street.Length + postalCode.Length + city.Length == 0 ? null
+            : "https://www.google.com/maps/dir/?api=1&destination=" + Uri.EscapeDataString($"{street}, {postalCode} {city}");
+
     // §5.2 photo (single-image Media Picker): Umbraco's crop-URL builder, ≤ 960 px wide as WebP, site-relative and HMAC-signed
     // (an unsigned resize query is refused). It needs the request's UmbracoContext, so only §5 routes call it, never the poller.
     public static string? Photo(IPublishedContent node) =>
@@ -857,6 +907,8 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
     : Umbraco.Cms.Core.Events.INotificationHandler<ContentSavingNotification>
 {
     public static readonly string[] Aliases = ["scriptVariables", "customScript", "scriptDomains"];
+    public const string EditorWritable = "stockLowPercent";   // §5.17 A4: the one settings field a Redakteur may change
+    static bool Same(object? a, object? b) => string.Equals(Convert.ToString(a, CultureInfo.InvariantCulture) ?? "", Convert.ToString(b, CultureInfo.InvariantCulture) ?? "", StringComparison.Ordinal);
     public const int MaxScript = 20_000, MaxValue = 200;
     static readonly Regex VarName = new(@"^[A-Z][A-Z0-9_]{0,39}$", RegexOptions.CultureInvariant);
     static readonly Regex Host = new(@"^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$", RegexOptions.CultureInvariant);
@@ -878,6 +930,21 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
                     restored++;
                 }
                 if (restored > 0) log.LogWarning("Tracking & Code: {Count} values from non-admin user {UserId} kept at their stored values.", restored, user.Id);
+                // §5.17 A4 (R-B26): a Redakteur may change only stockLowPercent on settings. Seeder.SettingsPermissions makes the
+                // other fields read-only in the UI (17.8.2 enforces that in the UI only); this puts every other stored value back.
+                if (stored is not null && user.Groups.Any(g => g.Alias == Seeder.EditorGroupAlias))
+                {
+                    var kept = 0;
+                    foreach (var property in node.Properties.Where(p => p.Alias != EditorWritable))
+                    {
+                        var before = stored.GetValue(property.Alias);
+                        if (Same(before, node.GetValue(property.Alias))) continue;
+                        node.SetValue(property.Alias, before);
+                        kept++;
+                    }
+                    if (node.Name != stored.Name) { node.Name = stored.Name; kept++; }
+                    if (kept > 0) log.LogWarning("Settings: {Count} values from Redakteur user {UserId} kept at their stored values (only {Alias} is theirs).", kept, user.Id, EditorWritable);
+                }
             }
             if (Problem(node.GetValue<string>("scriptVariables"), node.GetValue<string>("customScript"), node.GetValue<string>("scriptDomains")) is { } message)
             {
@@ -958,4 +1025,186 @@ public class VendonSyncController : Umbraco.Cms.Api.Management.Controllers.Manag
     public Microsoft.AspNetCore.Mvc.IActionResult Unassigned() =>
         Ok((HttpContext.RequestServices.GetService<VendonSync>()?.UnassignedMachines() ?? [])
             .Select(u => new UnassignedMachineDto(u.Number, u.Name, u.Address)).ToList());
+}
+
+// docs/PLAN.md §5.17 A4 (R-B26): RFC 6238 TOTP — HMAC-SHA1, 30 s steps, 6 digits, accepted one step either side. The secret is
+// 20 random bytes as unpadded RFC 4648 Base32 (what authenticator apps take); the shared key is its decoded bytes.
+// ponytail: a code stays valid for its ±1-step window (≈ 90 s) and is not remembered after use; Umbraco's own lockout (5 failed
+// sign-ins) and the sign-in rate limit bound guessing. Upgrade: store the last used step per user and refuse it again.
+static class Totp
+{
+    const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    public const int Step = 30, Digits = 6;
+
+    public static string NewSecret() => Base32(RandomNumberGenerator.GetBytes(20));
+
+    public static string Code(byte[] key, long counter, int digits = Digits)
+    {
+        Span<byte> message = stackalloc byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(message, counter);
+        var hash = HMACSHA1.HashData(key, message);
+        var offset = hash[^1] & 0x0f;
+        var binary = (hash[offset] & 0x7f) << 24 | hash[offset + 1] << 16 | hash[offset + 2] << 8 | hash[offset + 3];
+        return (binary % (int)Math.Pow(10, digits)).ToString(CultureInfo.InvariantCulture).PadLeft(digits, '0');
+    }
+
+    // Spaces in the typed code are ignored; anything but 6 digits is refused before any HMAC.
+    public static bool Valid(string? secret, string? code, DateTimeOffset now)
+    {
+        var typed = (code ?? "").Replace(" ", "", StringComparison.Ordinal);
+        if (typed.Length != Digits || !typed.All(char.IsAsciiDigit) || FromBase32(secret) is not { Length: >= 10 } key) return false;
+        var counter = now.ToUnixTimeSeconds() / Step;
+        var ok = false;
+        for (var d = -1; d <= 1; d++)
+            ok |= CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Code(key, counter + d)), Encoding.ASCII.GetBytes(typed));
+        return ok;
+    }
+
+    public static string Base32(ReadOnlySpan<byte> data)
+    {
+        var sb = new StringBuilder((data.Length * 8 + 4) / 5);
+        int buffer = 0, bits = 0;
+        foreach (var b in data)
+        {
+            buffer = buffer << 8 | b;
+            bits += 8;
+            while (bits >= 5) { sb.Append(Alphabet[(buffer >> (bits - 5)) & 31]); bits -= 5; }
+        }
+        if (bits > 0) sb.Append(Alphabet[(buffer << (5 - bits)) & 31]);
+        return sb.ToString();
+    }
+
+    // Case-insensitive, spaces and '=' ignored; null for any other character.
+    public static byte[]? FromBase32(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var bytes = new List<byte>();
+        int buffer = 0, bits = 0;
+        foreach (var c in text.ToUpperInvariant())
+        {
+            if (c is ' ' or '=') continue;
+            var v = Alphabet.IndexOf(c);
+            if (v < 0) return null;
+            buffer = buffer << 5 | v;
+            bits += 5;
+            if (bits >= 8) { bytes.Add((byte)(buffer >> (bits - 8))); bits -= 8; }
+        }
+        return bytes.ToArray();
+    }
+
+    // "ABCD EFGH …" for reading aloud / typing.
+    public static string Grouped(string secret) => string.Join(' ', secret.Chunk(4).Select(c => new string(c)));
+
+    // Startup self-check (B2): the RFC 6238 appendix B SHA-1 vectors (8 digits; the 6-digit code is their tail), the window,
+    // and Base32 against RFC 4648.
+    public static void Check()
+    {
+        void Expect(bool ok, string what) { if (!ok) throw new InvalidOperationException($"TOTP self-check failed: {what}."); }
+        var key = Encoding.ASCII.GetBytes("12345678901234567890");
+        foreach (var (time, code) in new (long, string)[] { (59, "94287082"), (1111111109, "07081804"), (1111111111, "14050471"),
+                     (1234567890, "89005924"), (2000000000, "69279037"), (20000000000, "65353130") })
+        {
+            Expect(Code(key, time / Step, 8) == code, $"RFC 6238 vector T={time}");
+            Expect(Code(key, time / Step) == code[2..], $"6-digit code T={time}");
+        }
+        var secret = Base32(key);
+        Expect(secret == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" && FromBase32(secret.ToLowerInvariant())!.SequenceEqual(key), "Base32");
+        Expect(Base32("f"u8) == "MY" && Base32("foobar"u8) == "MZXW6YTBOI" && Encoding.ASCII.GetString(FromBase32("MZXW6YTBOI======")!) == "foobar", "RFC 4648 vectors");
+        var at = DateTimeOffset.FromUnixTimeSeconds(1111111111);
+        Expect(Valid(secret, "050471", at) && Valid(secret, "050 471", at), "current step");
+        Expect(Valid(secret, "050471", at.AddSeconds(Step)) && Valid(secret, "050471", at.AddSeconds(-Step)), "±1 step");
+        Expect(!Valid(secret, "050471", at.AddSeconds(2 * Step + 1)) && !Valid(secret, "050471", at.AddSeconds(-2 * Step - 1)), "outside the window");
+        Expect(!Valid(secret, "05047", at) && !Valid(secret, "0504711", at) && !Valid(secret, "05047a", at) && !Valid("not base32!", "050471", at) && !Valid(null, "050471", at), "malformed input");
+        Expect(FromBase32(NewSecret())!.Length == 20 && Grouped("ABCDEFGHIJ") == "ABCD EFGH IJ", "new secret");
+    }
+}
+
+// What the setup screen (App_Plugins/SmokeBackoffice/totp-setup.js) shows: the Base32 secret (sent back with the first code to
+// enable the provider, Umbraco's own flow), the same grouped by four, and the otpauth:// link (issuer Smoke MKK, account = the
+// user's e-mail). No QR library (§5.17; PRÜFEN: a QR code later if OMS wants it).
+public record TotpSetup(string Secret, string GroupedSecret, string OtpauthUri) : Umbraco.Cms.Core.Security.ISetupTwoFactorModel;
+
+// Umbraco's 2FA provider for backoffice users (registered in Program.cs with AddTwoFactorProvider). Umbraco hands in its own
+// generated secret; the setup returns a fresh Base32 one instead, and the client sends that one back with the first code, so
+// what Umbraco stores (TwoFactorLogin.Secret) is always this provider's format.
+public class SmokeTotpProvider(IUserService users) : Umbraco.Cms.Core.Security.ITwoFactorProvider
+{
+    public const string Name = "SmokeTotp";
+    public const string Issuer = "Smoke MKK";
+    public string ProviderName => Name;
+
+    public async Task<Umbraco.Cms.Core.Security.ISetupTwoFactorModel> GetSetupDataAsync(Guid userOrMemberKey, string secret)
+    {
+        var fresh = Totp.NewSecret();
+        var account = (await users.GetAsync(userOrMemberKey))?.Email is { Length: > 0 } email ? email : userOrMemberKey.ToString();
+        var label = Uri.EscapeDataString($"{Issuer}:{account}");
+        return new TotpSetup(fresh, Totp.Grouped(fresh),
+            $"otpauth://totp/{label}?secret={fresh}&issuer={Uri.EscapeDataString(Issuer)}&algorithm=SHA1&digits={Totp.Digits}&period={Totp.Step}");
+    }
+
+    public bool ValidateTwoFactorPIN(string secret, string token) => Totp.Valid(secret, token, DateTimeOffset.UtcNow);
+    public bool ValidateTwoFactorSetup(string secret, string token) => Totp.Valid(secret, token, DateTimeOffset.UtcNow);
+}
+
+record TwoFactorPolicy(bool Required);
+record TwoFactorStatusDto(bool Required, bool Enabled);   // GET …/smoke/two-factor
+
+// §5.17 A4 mandatory 2FA, the server half (the trust boundary; the entry point is only the UX). With UMBRACO_REQUIRE_2FA=true a
+// signed-in backoffice user without any enabled 2FA provider gets 403 from every Management API action except the ones the
+// sign-in, the shell and the setup need: security/* (sign-in, sign-out, tokens), user/current* (profile, 2FA setup and
+// enable), server/* (status, config), manifest* (extensions), smoke/two-factor. Requests without a user (Delivery API, §5 routes,
+// sign-in) are not touched. "Enabled" is cached 60 s per user once true, so a user with 2FA costs one query a minute; a user
+// without it is checked on every call, so finishing the setup unlocks at once.
+// ponytail: the allow-list follows 17.8.2's Management API routes; check it after every upgrade (a renamed route the shell needs
+// would show errors behind the setup dialog, never let a user through).
+class TwoFactorRequired(TwoFactorPolicy policy, Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor security, ITwoFactorLoginService twoFactor)
+    : Microsoft.AspNetCore.Mvc.Filters.IAsyncActionFilter
+{
+    static readonly ConcurrentDictionary<Guid, DateTime> enabledUntil = new();   // user key → "has 2FA" known until (UTC)
+    const string Api = "/umbraco/management/api/v1/";
+    static readonly string[] Allowed = ["security/", "user/current", "server/", "manifest", "smoke/two-factor"];
+
+    public async Task OnActionExecutionAsync(Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext context, Microsoft.AspNetCore.Mvc.Filters.ActionExecutionDelegate next)
+    {
+        var path = context.HttpContext.Request.Path.Value ?? "";
+        if (!policy.Required || !path.StartsWith(Api, StringComparison.OrdinalIgnoreCase)
+            || Allowed.Any(a => path.AsSpan(Api.Length).StartsWith(a, StringComparison.OrdinalIgnoreCase))
+            || security.BackOfficeSecurity?.CurrentUser is not { } user
+            || await Enabled(user.Key))
+        {
+            await next();
+            return;
+        }
+        context.Result = new Microsoft.AspNetCore.Mvc.ObjectResult(new Microsoft.AspNetCore.Mvc.ProblemDetails
+        {
+            Status = StatusCodes.Status403Forbidden,
+            Title = "Two-factor authentication required",
+        }) { StatusCode = StatusCodes.Status403Forbidden };
+    }
+
+    async Task<bool> Enabled(Guid userKey)
+    {
+        if (enabledUntil.TryGetValue(userKey, out var until) && until > DateTime.UtcNow) return true;
+        if (!await twoFactor.IsTwoFactorEnabledAsync(userKey)) return false;
+        enabledUntil[userKey] = DateTime.UtcNow.AddSeconds(60);
+        return true;
+    }
+}
+
+// GET /umbraco/management/api/v1/smoke/two-factor → 200 {"required": bool, "enabled": bool} for the signed-in user (any
+// backoffice user; no token → 401). The SmokeBackoffice entry point opens the setup when required && !enabled.
+[Asp.Versioning.ApiVersion("1.0")]
+[Microsoft.AspNetCore.Mvc.ApiExplorerSettings(GroupName = "Smoke")]
+[Umbraco.Cms.Api.Management.Routing.VersionedApiBackOfficeRoute("smoke")]
+public class TwoFactorStatusController : Umbraco.Cms.Api.Management.Controllers.ManagementApiControllerBase
+{
+    [Microsoft.AspNetCore.Mvc.HttpGet("two-factor")]
+    public async Task<Microsoft.AspNetCore.Mvc.IActionResult> Status()
+    {
+        var services = HttpContext.RequestServices;
+        if (services.GetRequiredService<Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor>().BackOfficeSecurity?.CurrentUser is not { } user)
+            return Unauthorized();
+        var enabled = await services.GetRequiredService<ITwoFactorLoginService>().IsTwoFactorEnabledAsync(user.Key);
+        return Ok(new TwoFactorStatusDto(services.GetRequiredService<TwoFactorPolicy>().Required, enabled));
+    }
 }
