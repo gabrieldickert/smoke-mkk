@@ -88,6 +88,38 @@ uui-button:not([look='primary']):not(#auth-provider-button):hover > :is(umb-loca
   color: #edecec;
 }
 
+/* Credit line (docs/PLAN.md §9.1 R-B18), appended by login.js to #content-container of umb-auth-layout and
+   umb-auth-view. The column becomes a flex column: #content keeps margin:auto (still centred), the credit
+   sits after it at the bottom; when the form is taller than the screen it follows the form (scrolls with it),
+   so it never covers it. Muted #A4A4AA on #12182A 7.1:1; Pink focus ring 4.1:1 (non-text, >= 3:1). */
+#content-container {
+  flex-direction: column;
+}
+#smoke-credit {
+  flex: none;
+  margin: 24px auto 8px;
+  max-width: 360px;
+  color: #a4a4aa;
+  font: 400 14px/1.5 "Figtree", ui-sans-serif, system-ui, sans-serif;
+  text-align: center;
+}
+#smoke-credit .nowrap,
+#smoke-credit a {
+  white-space: nowrap;
+}
+#smoke-credit a {
+  color: inherit;
+  text-decoration: none;
+  border-radius: 2px;
+}
+#smoke-credit a:hover {
+  text-decoration: underline;
+}
+#smoke-credit a:focus-visible {
+  outline: 2px solid #c4518f;
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   uui-button[look='primary'],
   #auth-provider-button {

@@ -964,6 +964,26 @@ Editors create their own pages (FAQ, Über uns …) under the Startseite and lin
 
 **§6 new strings:** `header.menu` `Menü` (`aria-label` of the small-screen menu button, only if needed). `page.notFound` reuses `notFound.*`.
 
+### 5.11 Custom tracking code and public variables (tickets R-B19 / R-F12, owner 2026-12-13: "a global JS file editable in the backend for other tracking sites, and variables like the GA ID the JS can reference"; "only public variables")
+
+**Backend (R-B19):**
+- **Where it lives:** a new group "Tracking & Code" on `settings`, with three properties:
+  - `scriptVariables` "Variablen" (Textarea). One `NAME=Wert` per line. NAME matches `^[A-Z][A-Z0-9_]{0,39}$`; Wert is at most 200 characters, single line. Description: "Nur öffentliche Werte (z. B. Tracking-IDs), keine Passwörter oder geheimen Schlüssel – alles hier ist im Browser jedes Besuchers sichtbar. GA_ID steht automatisch bereit."
+  - `customScript` "Eigener Code" (Textarea, monospace if the editor allows). Description: "JavaScript, das auf jeder Seite läuft – erst nachdem der Besucher im Cookie-Banner zugestimmt hat. Variablen: SMOKE.vars.NAME. Seitenwechsel: window.addEventListener('smoke:navigate', …)."
+  - `scriptDomains` "Erlaubte Domains" (Textarea). One host per line, e.g. `connect.facebook.net`; `*.example.com` allowed. Description: "Adressen, von denen der Code Skripte, Bilder oder Daten lädt. Ohne Eintrag blockiert der Browser sie."
+- **Server-side validation:** on save, through a ContentSaving notification that cancels with a German message naming the bad line. Rules: variable line format; host format `^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$`; `customScript` at most 20 000 characters.
+- **Admins only:** editors must not see or change this group. Use Umbraco 17's granular property-value permissions for user groups if 17.8.2 has them. Otherwise, move the three properties to a separate `trackingSettings` node that only the Administrators group can browse. Report which.
+- **Seed:** none. Empty fields mean nothing is injected.
+
+**Frontend (R-F12):**
+- **Settings reader:** maps `scriptVariables` (parsed and re-validated server-side; invalid lines dropped), `customScript` and `scriptDomains` (re-validated). `GA_ID` is added from the existing GA field unless the editor defined it themselves.
+- **When the code runs:** only after the visitor's consent, the same consent that gates GA today. Then once per full page load:
+  - an inline script setting `window.SMOKE = { vars: {…} }`, serialised with `<`, `>`, `&` and U+2028/9 escaped;
+  - then `customScript` as an inline `<script>`.
+  - Consent withdrawn → it is not injected on the next load.
+- **Navigation event:** every client-side route change dispatches `window` event `smoke:navigate` with `detail.path`.
+- **CSP moves from Caddy into Nitro** (production only, not in dev). The header from the Caddyfile is set by Nuxt on its responses, except `/umbraco*`, `/App_Plugins/*` and `/media/*`, which pass through as now. Every valid `scriptDomains` host is appended to `script-src`, `connect-src`, `img-src` and `frame-src`. The PM removes the CSP line from the Caddyfile in the same change.
+
 ## 6. German UI copy — decided once, by the PM
 
 Informal *du*. No exclamation marks except the hero and rows marked *owner's wording*. Name the outcome, not the mechanism.
@@ -1224,11 +1244,18 @@ First pass on the dev DB: 84 values, 4 nodes created. That includes 10 street an
 - Contrast ≥ 4.5:1 for normal text | screenshots of login 1280 + 375, the logged-out screen and forgot-password at 1280; sign-in still works; the signed-in backoffice is unchanged | — |
 | **R-B17** — **Done 2026-12-13** (DynamicImages handlers in their own uSync group, `Import`/`Report` only, imported via `ImportOnFirstBoot`/`FirstBootGroup: All` — tested on a fresh DB; editor edit survives restart, uSync files unchanged; `onlyWhenEmpty: true` keeps an editor's own image; package quirk: the first generated image reaches the published version only on the second publish; rename does not refresh — clear the picker or "Regenerate OG image") | smokemkk-backend | `backend/uSync/**`, `backend/appsettings.json` (uSync section), `backend/App_Plugins/SmokeBackoffice/umbraco-package.json` (label), dev DB — incl. "Templates are editor-owned"; §5.10 "Share image" backend | build clean; `shareImage` on both page types; publishing Test-Seite attaches the generated image; Delivery API JSON of `shareImage` pasted in the report | — |
 | **R-F10** — **Done 2026-12-13** (PM accepts: `shareImage` typed `MediaImage {url,width,height}`; og width/height from the real image size; default og:image absolute in `app.vue`; 404 page has none; `npm run build` not run while :5190 runs) | smokemkk-frontend | `frontend/**` — §5.10 "Share image" frontend | typecheck + build clean; SSR `/test-seite` has absolute `og:image` → 200 image; `/kontakt` without one has the absolute `/logo.png`; `/` unchanged except absolute default | R-B17 |
-| **R-B18** | smokemkk-backend | `backend/App_Plugins/SmokeLogin/**`, `backend/App_Plugins/SmokeBackoffice/**`, plus the `shareImage` description in `backend/uSync/v17/ContentTypes/contentpage.config` + `formpage.config` (text in §5.10 "Share image", corrected) — owner 2026-12-13: "add a footer in the backend (also login and logout page) made by Gabriel Dickert". Copy, decided here (§6): **"Erstellt von Gabriel Dickert · gabrieldickert@googlemail.com"** (owner 2026-12-13). The name is plain text; the address is a `mailto:` link in the same muted colour, underlined on hover, with a visible focus ring.
+| **R-B18** — **Done 2026-12-13** (auth screens via the R-B16 pattern; sidebar via `sectionSidebarApp` weight -1000, sticky, only sections with a sidebar; default theme via a once-per-browser marker `smoke-theme-default`, because Umbraco stores nothing for Light — a browser already on Light switches to Smoke once; Umbraco's own login field errors stay English) | smokemkk-backend | `backend/App_Plugins/SmokeLogin/**`, `backend/App_Plugins/SmokeBackoffice/**`, plus the `shareImage` description in `backend/uSync/v17/ContentTypes/contentpage.config` + `formpage.config` (text in §5.10 "Share image", corrected) — owner 2026-12-13: "add a footer in the backend (also login and logout page) made by Gabriel Dickert". Copy, decided here (§6): **"Erstellt von Gabriel Dickert · gabrieldickert@googlemail.com"** (owner 2026-12-13). The name is plain text; the address is a `mailto:` link in the same muted colour, underlined on hover, with a visible focus ring.
 - **Login, logged-out, forgot/reset:** one small line centred at the bottom of the form column. Figtree 14 px, `#a4a4aa` (7.1:1 on `#12182a`). It must not shift or cover the form at 375 px.
 - **Signed-in backoffice:** the same line, small, in the empty bottom of the section sidebar (left tree column), muted by theme token, ≥ 4.5:1 on the sidebar background. It must **not** be a fixed bar over the workspace: the Save/Publish action bar sits bottom right. If the sidebar can't host it without patching Umbraco internals beyond the R-B16 pattern, report the options.
-- Readable by screen readers (not hidden). No new string elsewhere | screenshots login 1280 + 375, logout 1280, signed-in Content section 1280 with a document open (action bar visible, not covered) | R-B17 (shares `SmokeBackoffice/umbraco-package.json`) |
+- Readable by screen readers (not hidden). No new string elsewhere 
+- **Default theme (owner 2026-12-13: "make the Smoke MKK theme the default when logging in"):**
+  - Umbraco keeps the theme per browser in localStorage `umb-theme-alias` and has no default setting.
+  - A SmokeBackoffice entry point sets it to `Smoke.Theme` only when no choice is stored yet, so a user who picks another theme keeps it.
+  - It must apply on the very first load (no flash of the default theme if avoidable; otherwise report it).
+| screenshots login 1280 + 375, logout 1280, signed-in Content section 1280 with a document open (action bar visible, not covered); fresh browser profile → first sign-in shows the Smoke theme; switching to "Hell" survives a reload | R-B17 (shares `SmokeBackoffice/umbraco-package.json`) |
 | **R-F11** — **Done 2026-12-13** | smokemkk-frontend | `frontend/nuxt.config.ts` — owner 2026-12-13: shortcut `/admin` → `/umbraco` (Umbraco 17 cannot move its backoffice path). One `routeRules` entry, 302, also `/admin/` | `curl -I :5190/admin` → 302 Location `/umbraco`; the browser lands on the Smoke login; other routes unchanged; typecheck clean. An editor page with slug `admin` would be shadowed — accepted | — |
+| **R-B19** | smokemkk-backend | `backend/**` — §5.11 backend | build clean; group visible to admin, invisible/read-only to an editor test user; invalid line → save refused with German message; Delivery API settings JSON shows the three fields (paste it) | — |
+| **R-F12** | smokemkk-frontend | `frontend/**` — §5.11 frontend | typecheck clean; with a test variable + a test `customScript` (e.g. sets `document.documentElement.dataset.smokeTest = SMOKE.vars.TEST_ID`): nothing runs before consent, runs after consent, `smoke:navigate` fires on route change; production build (separate output) sends the CSP with an added domain; `/umbraco` has no site CSP | R-B19 |
 | **T-R4** | PM | §7 forms checks + the K-acceptance tests of the Pflichtenheft that run locally; commit | green | R-B4, R-F4 |
 
 ### 9.2 Alpha tickets (history, done)

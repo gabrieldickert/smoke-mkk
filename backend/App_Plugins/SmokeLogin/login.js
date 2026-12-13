@@ -6,11 +6,15 @@
 //    a document stylesheet cannot reach them. None of these tags renders on a signed-in screen:
 //    umb-auth-view / umb-auth-provider-default are the logged-out page (/umbraco/logout) and the
 //    session-timeout dialog;
-// 3. gives uui-button one rule (BUTTON_CSS) that lets two custom properties through to its inner <button>. Their
+// 3. puts the credit line (docs/PLAN.md §9.1 R-B18) at the bottom of the form column (#content-container) of
+//    umb-auth-layout (login, forgot/reset password, 2FA, invite) and umb-auth-view (logged-out page, timeout
+//    dialog). A CSS pseudo-element cannot hold the mailto link, so it is one appended <footer>, re-checked after
+//    every Lit update of those two elements (idempotent);
+// 4. gives uui-button one rule (BUTTON_CSS) that lets two custom properties through to its inner <button>. Their
 //    fallbacks are the browser defaults for a <button>, so every uui-button that does not set them, i.e. every
 //    one outside the auth screens, renders exactly as before.
 //
-// ponytail: tag names, ids and the Lit `elementStyles` hook are Umbraco 17.8.2's (Umbraco.Web.UI.Login/src/
+// ponytail: tag names, ids (#content-container) and the Lit `elementStyles` hook are Umbraco 17.8.2's (Umbraco.Web.UI.Login/src/
 // components, src/packages/core/auth/components, @umbraco-ui/uui button). An upgrade may rename them; the
 // screens then fall back to login.css only. Upgrade path: Umbraco exposing ::part() or properties for these,
 // which would make this CSS-only again.
@@ -19,6 +23,7 @@ const TAGS = [
   'umb-new-password-layout', 'umb-invite-page', 'umb-mfa-page', 'umb-confirmation-layout',
   'umb-error-layout', 'umb-back-to-login-button', 'umb-auth-view', 'umb-auth-provider-default',
 ];
+const CREDIT_HOSTS = ['umb-auth-layout', 'umb-auth-view'];
 const BUTTON_CSS =
   '#button{text-transform:var(--smoke-button-transform,none);letter-spacing:var(--smoke-button-tracking,normal)}';
 
@@ -29,11 +34,23 @@ buttonSheet.replaceSync(BUTTON_CSS);
 const adopt = (root, s) => {
   if (root && !root.adoptedStyleSheets.includes(s)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, s];
 };
+// Copy decided in docs/PLAN.md §9.1 R-B18; the same line is in SmokeBackoffice/credit.js.
+const credit = (root) => {
+  const column = root?.getElementById('content-container');
+  if (!column || root.getElementById('smoke-credit')) return;
+  const footer = document.createElement('footer');
+  footer.id = 'smoke-credit';
+  footer.innerHTML = 'Erstellt von <span class="nowrap">Gabriel Dickert&nbsp;<span aria-hidden="true">·</span></span> '
+    + '<a href="mailto:gabrieldickert@googlemail.com">gabrieldickert@googlemail.com</a>';
+  column.append(footer);
+};
+
 // Instances that already exist (the login page renders before entry points run); later ones get the sheets
 // from their class's Lit styles.
 const walk = (root) => {
   for (const el of root.querySelectorAll('*')) {
     if (TAGS.includes(el.localName)) adopt(el.shadowRoot, sheet);
+    if (CREDIT_HOSTS.includes(el.localName)) credit(el.shadowRoot);
     else if (el.localName === 'uui-button') adopt(el.shadowRoot, buttonSheet);
     if (el.shadowRoot) walk(el.shadowRoot);
   }
@@ -55,4 +72,13 @@ export const onInit = async () => {
   await sheet.replace(await (await fetch('/App_Plugins/SmokeLogin/auth.css')).text());
   hook('uui-button', buttonSheet);
   for (const tag of TAGS) hook(tag, sheet);
+  for (const tag of CREDIT_HOSTS)
+    customElements.whenDefined(tag).then((ctor) => {
+      const updated = ctor.prototype.updated;
+      ctor.prototype.updated = function (changed) {
+        updated?.call(this, changed);
+        credit(this.shadowRoot);
+      };
+      walk(document);
+    });
 };

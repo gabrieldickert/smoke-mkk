@@ -11,6 +11,32 @@
       "weight": 50
     },
     {
+      "type": "appEntryPoint",
+      "alias": "Smoke.Theme.Default",
+      "name": "Smoke MKK default theme",
+      "js": "/App_Plugins/SmokeBackoffice/theme-default.js"
+    },
+    {
+      "type": "sectionSidebarApp",
+      "alias": "Smoke.SidebarApp.Credit",
+      "name": "Smoke MKK credit line",
+      "element": "/App_Plugins/SmokeBackoffice/credit.js",
+      "weight": -1000,
+      "conditions": [
+        {
+          "alias": "Umb.Condition.SectionAlias",
+          "oneOf": [
+            "Umb.Section.Content",
+            "Umb.Section.Media",
+            "Umb.Section.Settings",
+            "Umb.Section.Members",
+            "Umb.Section.Translation",
+            "DynamicImages.Section"
+          ]
+        }
+      ]
+    },
+    {
       "type": "dashboard",
       "alias": "Smoke.Dashboard.Welcome",
       "name": "Smoke MKK Welcome Dashboard",
