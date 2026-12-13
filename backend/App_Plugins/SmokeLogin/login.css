@@ -1,7 +1,7 @@
 /*
  * Backoffice login in the Smoke MKK look (docs/PLAN.md §5.8, colours §4.3 "Corporate identity").
  * Umbraco loads this file on every backoffice screen, so it only sets properties that nothing
- * outside the login screen reads: --umb-login-* on :root, and one property on <umb-auth>, the
+ * outside the login screen reads: --umb-login-* on :root, and a few properties on <umb-auth>, the
  * element that exists only on /umbraco/login.
  *
  * ponytail: property names are those of umb-auth-layout / umb-login-page in Umbraco 17.8.2
@@ -19,10 +19,12 @@
      4.27:1 under the button's white label, both below 4.5:1.) */
   --umb-login-primary-color: #6d88c2;
 
-  /* Set here, not via Umbraco:CMS:Content:LoginBackgroundImage: that key only resolves files under
-     wwwroot/umbraco/, never App_Plugins (BackOfficeGraphicsController in 17.8.2). JPG because
-     App_Plugins does not serve .webp by default (Umbraco:CMS:Plugins:BrowsableFileExtensions). */
-  --umb-login-image: #142034 url('/App_Plugins/SmokeLogin/automat-teaser.jpg') no-repeat center / cover;
+  /* §5.10 "Login" (R-B14): the image panel shows the wordmark, centred and contained with generous
+     padding, on #0E0F18. The SVG is the one the login logo keys already use (wwwroot/umbraco/smoke-login/).
+     Umbraco:CMS:Content:LoginBackgroundImage stays at its default on purpose: umb-auth-layout renders
+     the panel only while that key has a value, and this property paints over it. The panel exists
+     only from 900 px; below that Umbraco hides it and shows LoginLogoImageAlternative (the wordmark). */
+  --umb-login-image: #0e0f18 url('/umbraco/smoke-login/logo-vereinfacht.svg') no-repeat center / min(60%, 480px) auto;
 
   --umb-login-button-border-radius: 9999px;
   --umb-login-image-border-radius: 45px;
@@ -37,4 +39,15 @@ umb-auth {
   --uui-color-default-contrast: #12101e;
   --uui-color-default-emphasis: #edecec;
   --uui-color-interactive-emphasis: #edecec;
+}
+
+/* §5.10 "Login" (R-B14): hide the small corner logo on the image panel (#logo-on-image), which would only
+   repeat the wordmark. No --umb-login-* property exists for it; --umb-logo-display is the one umb-auth-layout
+   offers. Scoped to <umb-auth>, because the signed-in header logo reads the same property, and to >= 900 px,
+   because below that it also drives #logo-on-background, the only logo on a phone. From 900 px that
+   background logo is hidden by Umbraco anyway (--logo-alternative-display). */
+@media only screen and (min-width: 900px) {
+  umb-auth {
+    --umb-logo-display: none;
+  }
 }

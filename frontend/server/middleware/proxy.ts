@@ -1,11 +1,11 @@
-// Forwards the §5 routes, the backoffice and the media files to Umbraco (docs/PLAN.md §4.0), in dev
+// Forwards the §5 routes, the backoffice (incl. /App_Plugins/) and the media files to Umbraco (docs/PLAN.md §4.0), in dev
 // and production alike, to runtimeConfig.umbracoUrl (env NUXT_UMBRACO_URL, read per request).
 // Not a `routeRules` proxy, which §4.3 names: route rules are fixed at build time, so the image
 // built without NUXT_UMBRACO_URL would point at localhost:5000 in compose; and a `/api/**` rule
 // would also swallow /api/_content/** (Nitro drops `proxy: false` on the narrower rule).
 // Only the §5 paths are forwarded, so /api/_content/** stays with Nitro. §5.4 (R4): /api/forms/**
 // (token, fault-locations, POST /api/forms/{kind}); /health/mail is for monitoring, not the browser.
-const FORWARD = /^\/(?:api\/(?:(?:locations|search)(?:\?|$)|machines\/|forms\/)|umbraco(?:[/?]|$)|media\/)/
+const FORWARD = /^\/(?:api\/(?:(?:locations|search)(?:\?|$)|machines\/|forms\/)|umbraco(?:[/?]|$)|media\/|App_Plugins\/)/
 
 export default defineEventHandler((event) => {
   if (!FORWARD.test(event.path)) return

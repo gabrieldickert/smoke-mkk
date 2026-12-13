@@ -63,8 +63,8 @@ export interface SettingsContent {
   footerClaim: string
   gaMeasurementId: string
   ageGateEnabled: boolean
-  headerLinks: NavLink[] // max 3 (backoffice), between Standorte and Kontakt
-  footerLinks: NavLink[] // max 10, after Impressum/Datenschutz
+  headerLinks: NavLink[] // pages with showIn Header, tree order, first 3; between Standorte and Kontakt
+  footerLinks: NavLink[] // pages with showIn Footer, tree order; after Impressum/Datenschutz
 }
 
 export interface LegalContent {

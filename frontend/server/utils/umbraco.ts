@@ -22,6 +22,7 @@ interface Item {
   id?: string
   name?: string
   contentType?: string
+  route?: { path?: unknown } | null
   properties?: Props
 }
 
@@ -101,35 +102,25 @@ function mapHome(item: Item): HomeContent {
   }
 }
 
-// §5.10 header/footer menus (Multi URL Picker). Content link: `route.path` without its trailing
-// slash, title = link title (the picker stores the node name there when the editor leaves it empty;
-// R-B13 measured it, so no second read for names; an entry still without a title is dropped).
-// External link: `url`, kept only for http(s)/mailto. A link without a target (unpublished or
-// deleted node: no route, no url) is dropped. Editor order.
-interface PickedLink {
-  url?: string | null
-  title?: string | null
-  target?: string | null
-  route?: { path?: string } | null
-}
-const NAV_EXTERNAL = /^(?:https?:\/\/|mailto:)/i
-const pickedLinks = (v: unknown) => (Array.isArray(v) ? (v as PickedLink[]) : [])
+// §5.10 "Change 2026-12-13": the menus come from the published children of home (one level, §5.10),
+// in tree order. Only contentPage/formPage carry `showIn` (Checkbox list "Header"/"Footer"; unticked
+// arrives as null, legalPage has none). title = node name, href = route path without its trailing
+// slash, never a new tab. The header takes the first 3.
+const NAV_TYPES = new Set(['contentPage', 'formPage'])
 
-function mapNavLinks(v: unknown): NavLink[] {
+function mapNav(children: Item[], flag: 'Header' | 'Footer'): NavLink[] {
   const out: NavLink[] = []
-  for (const l of pickedLinks(v)) {
-    const path = l.route?.path
-    const content = typeof path === 'string' && path.startsWith('/')
-    const href = content ? path.replace(/(.)\/$/, '$1') : str(l.url).trim()
-    if (!content && !NAV_EXTERNAL.test(href)) continue
-    const title = str(l.title).trim()
-    if (!title) continue
-    out.push({ title, href, newTab: l.target === '_blank' })
+  for (const c of children) {
+    const path = c.route?.path
+    const title = str(c.name).trim()
+    if (!NAV_TYPES.has(c.contentType ?? '') || !strings(c.properties?.showIn).includes(flag)) continue
+    if (typeof path !== 'string' || !path.startsWith('/') || !title) continue
+    out.push({ title, href: path.replace(/(.)\/$/, '$1'), newTab: false })
   }
   return out
 }
 
-function mapSettings(item: Item | undefined): SettingsContent {
+function mapSettings(item: Item | undefined, children: Item[]): SettingsContent {
   const p = item?.properties ?? {}
   return {
     instagramUrl: str(p.instagramUrl),
@@ -138,8 +129,8 @@ function mapSettings(item: Item | undefined): SettingsContent {
     gaMeasurementId: str(p.gaMeasurementId).trim(),
     // Unknown (no node, no value) counts as on: the 18+ question is the safe default.
     ageGateEnabled: p.ageGateEnabled !== false,
-    headerLinks: mapNavLinks(p.headerLinks),
-    footerLinks: mapNavLinks(p.footerLinks),
+    headerLinks: mapNav(children, 'Header').slice(0, 3),
+    footerLinks: mapNav(children, 'Footer'),
   }
 }
 
@@ -207,9 +198,15 @@ export const getHome = reader('content-home', () => 'home', async (preview) =>
   mapHome(await delivery<Item>('/item/', preview)),
 )
 
-export const getSettings = reader('content-settings', () => 'settings', async (preview) =>
-  mapSettings((await delivery<{ items?: Item[] }>('/?filter=contentType:settings&take=1', preview)).items?.[0]),
-)
+// Settings and the menu pages (§5.10) in one cached read. take=100: the Delivery API pages at 10 by
+// default, and home already has 7 children.
+export const getSettings = reader('content-settings', () => 'settings', async (preview) => {
+  const [settings, children] = await Promise.all([
+    delivery<{ items?: Item[] }>('/?filter=contentType:settings&take=1', preview),
+    delivery<{ items?: Item[] }>('/?fetch=children:/&sort=sortOrder:asc&take=100', preview),
+  ])
+  return mapSettings(settings.items?.[0], children.items ?? [])
+})
 
 export const getLegal = reader('content-legal', (slug: 'impressum' | 'datenschutz') => slug, async (preview, slug) =>
   mapLegal(await delivery<Item>(`/item/${slug}`, preview)),
