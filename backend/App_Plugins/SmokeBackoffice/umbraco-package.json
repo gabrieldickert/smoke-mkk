@@ -26,6 +26,30 @@
           "match": "Umb.Section.Content"
         }
       ]
+    },
+    {
+      "type": "localization",
+      "alias": "Smoke.Lang.DeDE",
+      "name": "Smoke MKK German labels",
+      "weight": 1,
+      "meta": {
+        "culture": "de-de",
+        "localizations": {
+          "dynamicImages": { "sectionName": "Teilen-Bilder" }
+        }
+      }
+    },
+    {
+      "type": "localization",
+      "alias": "Smoke.Lang.EnUS",
+      "name": "Smoke MKK labels (en-US)",
+      "weight": 1,
+      "meta": {
+        "culture": "en-us",
+        "localizations": {
+          "dynamicImages": { "sectionName": "Teilen-Bilder" }
+        }
+      }
     }
   ]
 }
