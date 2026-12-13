@@ -35,7 +35,7 @@
       "meta": {
         "culture": "de-de",
         "localizations": {
-          "dynamicImages": { "sectionName": "Teilen-Bilder" }
+          "dynamicImages": { "sectionName": "Teilen-Vorlagen" }
         }
       }
     },
@@ -47,7 +47,7 @@
       "meta": {
         "culture": "en-us",
         "localizations": {
-          "dynamicImages": { "sectionName": "Teilen-Bilder" }
+          "dynamicImages": { "sectionName": "Teilen-Vorlagen" }
         }
       }
     }
