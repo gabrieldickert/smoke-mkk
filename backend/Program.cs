@@ -70,6 +70,8 @@ builder.CreateUmbracoBuilder()
     .AddNotificationAsyncHandler<uSync.BackOffice.uSyncImportStartingNotification, HomeSnapshot>()   // §5.6: saves home's flat values before uSync drops them
     .AddUrlProvider<PreviewUrls>()   // §5.5: preview URLs on the Nuxt site; normal URLs stay with Umbraco's default provider
     .AddNotificationHandler<ContentSavingNotification, TrackingCode>()   // §5.11: Tracking & Code — admins only, bad lines refused
+    .AddNotificationHandler<ContentSavingNotification, LocationMachines>()   // §5.14: picked Vendon machines → address, slug, validation
+    .AddNotificationHandler<ContentSavedNotification, LocationMachines>()   // §5.14: … and the unpublished machine children
     .Build();
 PreviewUrls.Check();   // throws before the host starts if token sign/verify disagrees with §5.5
 TrackingCode.Check();   // same for the §5.11 line rules the frontend re-applies
@@ -236,7 +238,8 @@ void MapApi(IEndpointRouteBuilder api)
                     PublishedSite.Text(l.Node, "city") ?? "",
                     (double)PublishedSite.Value<decimal>(l.Node, "lat"), (double)PublishedSite.Value<decimal>(l.Node, "lng"),
                     PublishedSite.Text(l.Node, "googleMapsUrl"), l.Machines,
-                    PublishedSite.Text(l.Node, "note"), PublishedSite.Access(l.Node), PublishedSite.Photo(l.Node)))
+                    PublishedSite.Text(l.Node, "note"), PublishedSite.Access(l.Node), PublishedSite.Photo(l.Node),
+                    PublishedSite.OpeningHours(l.Node)))
                 .ToList())
         .CacheOutput(p => p.Expire(TimeSpan.FromSeconds(60)));
 
@@ -421,7 +424,9 @@ record ShownRow(StockItem Item, PublishedSite.ProductNode? Product, PublishedSit
 // §5.2 (R-B2): Location gains note / access / photoUrl, InventoryItem trades productId for productKey + selections, SearchHit
 // carries name, price and traffic light per product.
 record LocationDto(int Id, string Slug, string Name, string Street, string PostalCode, string City, double Lat, double Lng, string? GoogleMapsUrl, List<MachineDto> Machines,
-    string? Note, AccessDto? Access, string? PhotoUrl);
+    string? Note, AccessDto? Access, string? PhotoUrl, List<OpeningHoursDto>? OpeningHours);
+// §5.15 (R-B24): one row of the location's openingHours; days "Mon".."Sun" in week order, from/to "HH:mm" (to < from = past midnight).
+record OpeningHoursDto(List<string> Days, string From, string To);
 record AccessDto(AccessKind Kind, string? Text);   // ST8; null on the location when the editor chose no kind
 enum AccessKind { Always, OpeningHours, Other }
 record MachineDto(int Id, string Label, string? PictureUrl);   // the uploaded photo first, else the Vendon URL text field
@@ -434,7 +439,8 @@ record SearchProductDto(string Name, Category Category, int? PriceCents, Availab
 record SearchHitDto(int MachineId, List<SearchProductDto> Products);   // B10: a machine whose current stock matches a product search
 // §5.4 (R-B4).
 record FormTokenDto(string Token);
-record VendonSyncDto(int Changes);   // §5.7 "Manual pass" (R-B20): values written plus nodes created
+record VendonSyncDto(int Changes);   // §5.7 "Manual pass" (R-B20): values written (§5.14: the sync creates no nodes any more)
+record UnassignedMachineDto(int Number, string Name, string Address);   // §5.14 (R-B23): no Vendon id, key or URL
 record FaultLocationDto(int Id, string Name, List<FaultMachineDto> Machines);
 record FaultMachineDto(int Number, string Label);
 
@@ -711,9 +717,9 @@ class PublishedSite(IDocumentNavigationQueryService nav, IPublishedContentCache 
     public string? Job(Guid key) =>
         Roots("jobList").SelectMany(l => Children(l, "job")).FirstOrDefault(j => j.Key == key && Value<bool>(j, "active"))?.Name;
 
-    public static T? Value<T>(IPublishedContent node, string alias) => node.GetProperty(alias)?.GetValue() is T v ? v : default;
+    public static T? Value<T>(IPublishedElement node, string alias) => node.GetProperty(alias)?.GetValue() is T v ? v : default;
     // Empty text = null (§5.1: empty googleMapsUrl / pictureUrl are null in §5).
-    public static string? Text(IPublishedContent node, string alias) =>
+    public static string? Text(IPublishedElement node, string alias) =>
         Value<string>(node, alias) is { } t && !string.IsNullOrWhiteSpace(t) ? t.Trim() : null;
 
     // §5.2 photo (single-image Media Picker): Umbraco's crop-URL builder, ≤ 960 px wide as WebP, site-relative and HMAC-signed
@@ -731,6 +737,21 @@ class PublishedSite(IDocumentNavigationQueryService nav, IPublishedContentCache 
         "Sonstiges" or "other" => new AccessDto(AccessKind.Other, Text(node, "accessText")),
         _ => null,
     };
+
+    // §5.15 (R-B24): the openingHours Block List (element openingHoursRow: days Mo–So checkbox list, from/to HH:mm) → rows in
+    // editor order, days as "Mon".."Sun" in week order; a row without a known day or a valid time is skipped; no rows → null.
+    static readonly (string Label, string Wire)[] Days = [("Mo", "Mon"), ("Di", "Tue"), ("Mi", "Wed"), ("Do", "Thu"), ("Fr", "Fri"), ("Sa", "Sat"), ("So", "Sun")];
+    static readonly Regex Time = new(@"^([01]\d|2[0-3]):[0-5]\d$", RegexOptions.CultureInvariant);
+    public static List<OpeningHoursDto>? OpeningHours(IPublishedContent node)
+    {
+        var rows = ((IEnumerable<Umbraco.Cms.Core.Models.Blocks.BlockListItem>?)Value<Umbraco.Cms.Core.Models.Blocks.BlockListModel>(node, "openingHours") ?? [])
+            .Select(b => (Days: (Value<IEnumerable<string>>(b.Content, "days") ?? []).Select(d => d.Trim()).ToHashSet(StringComparer.Ordinal),
+                From: Text(b.Content, "from") ?? "", To: Text(b.Content, "to") ?? ""))
+            .Select(r => new OpeningHoursDto(Days.Where(d => r.Days.Contains(d.Label)).Select(d => d.Wire).ToList(), r.From, r.To))
+            .Where(r => r.Days.Count > 0 && Time.IsMatch(r.From) && Time.IsMatch(r.To))
+            .ToList();
+        return rows.Count > 0 ? rows : null;
+    }
 }
 
 // docs/PLAN.md §5.5 (R-B6): "Speichern und Vorschau" for a headless site. Umbraco's own preview renders Razor templates (this
@@ -904,7 +925,7 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
     }
 }
 
-// docs/PLAN.md §5.7 "Manual pass" (R-B20): the Willkommen dashboard's "Jetzt mit Vendon abgleichen" button. A Management API
+// docs/PLAN.md §5.7 "Manual pass" (R-B20) and §5.14 unassigned list (R-B23): the Willkommen dashboard's "Jetzt mit Vendon abgleichen" button. A Management API
 // controller, so Umbraco's own backoffice bearer-token auth applies (ManagementApiControllerBase carries the BackOfficeAccess
 // policy: any signed-in backoffice user, Administrator and Redakteur alike; no token → 401). Route:
 // POST /umbraco/management/api/v1/smoke/vendon-sync → 200 {"changes": n} · 409 a pass is running · 503 Vendon not configured ·
@@ -929,4 +950,12 @@ public class VendonSyncController : Umbraco.Cms.Api.Management.Controllers.Manag
             _ => Problem(statusCode: StatusCodes.Status502BadGateway),
         };
     }
+
+    // §5.14 (R-B23): GET /umbraco/management/api/v1/smoke/vendon-machines/unassigned → 200 [{number, name, address}] sorted by
+    // number, the last sync pass's active [NN] Vendon machines without a machine node; [] before the first pass or without
+    // VENDON_API_KEY. Same auth as the sync button (any backoffice user, no token → 401).
+    [Microsoft.AspNetCore.Mvc.HttpGet("vendon-machines/unassigned")]
+    public Microsoft.AspNetCore.Mvc.IActionResult Unassigned() =>
+        Ok((HttpContext.RequestServices.GetService<VendonSync>()?.UnassignedMachines() ?? [])
+            .Select(u => new UnassignedMachineDto(u.Number, u.Name, u.Address)).ToList());
 }

@@ -1,5 +1,6 @@
 // Welcome dashboard, first in Content (docs/PLAN.md §5.9, texts §6 dashboard.*).
-// No build step. The one fetch is the Vendon button (R-B20, §5.7 "Manual pass", copy §5.9).
+// No build step. Two fetches: the Vendon button (R-B20, §5.7 "Manual pass", copy §5.9) and the count of Vendon
+// machines no location has yet (R-B23, §5.14), read on load and again after each manual pass.
 // UmbLitElement, not a plain HTMLElement: Umbraco provides its
 // view context on the dashboard element (provideContext), which only a controller host has.
 // Colours come from the active theme's --uui-color-* tokens, so it reads in every theme; the
@@ -9,6 +10,7 @@ import { html, css } from '@umbraco-cms/backoffice/external/lit';
 import { UMB_AUTH_CONTEXT } from '@umbraco-cms/backoffice/auth';
 
 const SYNC_URL = '/umbraco/management/api/v1/smoke/vendon-sync';
+const UNASSIGNED_URL = '/umbraco/management/api/v1/smoke/vendon-machines/unassigned';
 const RESULT = {
   409: 'Ein Abgleich läuft gerade schon. Versuch es gleich noch einmal.',
   502: 'Vendon ist gerade nicht erreichbar. Versuch es später noch einmal.',
@@ -17,7 +19,7 @@ const RESULT = {
 const FAILED = 'Der Abgleich ist fehlgeschlagen.';
 
 export default class SmokeWelcomeDashboard extends UmbLitElement {
-  static properties = { _busy: { state: true }, _status: { state: true } };
+  static properties = { _busy: { state: true }, _status: { state: true }, _unassigned: { state: true } };
 
   #auth;
 
@@ -25,7 +27,22 @@ export default class SmokeWelcomeDashboard extends UmbLitElement {
     super();
     this._busy = false;
     this._status = '';
-    this.consumeContext(UMB_AUTH_CONTEXT, (auth) => { this.#auth = auth; });
+    this._unassigned = 0;
+    this.consumeContext(UMB_AUTH_CONTEXT, (auth) => {
+      this.#auth = auth;
+      this.#count();
+    });
+  }
+
+  // §5.14: how many Vendon machines wait for a location; a failed read shows no line.
+  async #count() {
+    try {
+      const token = await this.#auth?.getLatestToken();
+      const res = await fetch(UNASSIGNED_URL, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } });
+      this._unassigned = res.ok ? (await res.json()).length : 0;
+    } catch {
+      this._unassigned = 0;
+    }
   }
 
   // Umbraco 17.8 keeps the access token in an httpOnly cookie: getLatestToken() refreshes it when due and
@@ -43,7 +60,7 @@ export default class SmokeWelcomeDashboard extends UmbLitElement {
       if (res.ok) {
         const { changes } = await res.json();
         this._status = changes > 0
-          ? `Abgleich abgeschlossen: ${changes} Änderungen. Neue Standorte und Automaten findest du unveröffentlicht im Inhaltsbaum.`
+          ? `Abgleich abgeschlossen: ${changes} Änderungen.`
           : 'Abgleich abgeschlossen: keine Änderungen.';
       } else {
         this._status = RESULT[res.status] ?? FAILED;
@@ -52,6 +69,7 @@ export default class SmokeWelcomeDashboard extends UmbLitElement {
       this._status = FAILED;
     } finally {
       this._busy = false;
+      this.#count();
     }
   }
 
@@ -84,6 +102,7 @@ export default class SmokeWelcomeDashboard extends UmbLitElement {
     a:focus-visible { outline: 2px solid var(--uui-color-focus); outline-offset: 3px; }
     .vendon { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--uui-color-border); }
     .vendon p { margin-bottom: 12px; }
+    .vendon .unassigned { color: var(--uui-color-text); font-weight: 700; }
     .status { margin: 12px 0 0; color: var(--uui-color-text); min-height: 1.5em; }
   `;
 
@@ -104,7 +123,10 @@ export default class SmokeWelcomeDashboard extends UmbLitElement {
           </ul>
           <a href="/" target="_blank" rel="noopener">Website öffnen</a>
           <div class="vendon">
-            <p>Standorte und Automaten werden alle 5 Minuten automatisch aus Vendon übernommen.</p>
+            <p>Adressen und Automaten werden alle 5 Minuten mit Vendon abgeglichen. Neue Automaten erscheinen in der Auswahl beim Standort.</p>
+            ${this._unassigned > 0 ? html`<p class="unassigned">${this._unassigned === 1
+              ? '1 Automat aus Vendon ist noch keinem Standort zugeordnet.'
+              : `${this._unassigned} Automaten aus Vendon sind noch keinem Standort zugeordnet.`}</p>` : ''}
             <uui-button look="primary" ?disabled=${this._busy} @click=${() => this.#sync()}
               label=${this._busy ? 'Abgleich läuft …' : 'Jetzt mit Vendon abgleichen'}></uui-button>
             <p class="status" role="status">${this._status}</p>

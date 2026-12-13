@@ -17,6 +17,12 @@
       "js": "/App_Plugins/SmokeBackoffice/theme-default.js"
     },
     {
+      "type": "appEntryPoint",
+      "alias": "Smoke.HideUnused",
+      "name": "Smoke MKK hide unused Umbraco items",
+      "js": "/App_Plugins/SmokeBackoffice/hide-unused.js"
+    },
+    {
       "type": "sectionSidebarApp",
       "alias": "Smoke.SidebarApp.Credit",
       "name": "Smoke MKK credit line",
@@ -29,8 +35,6 @@
             "Umb.Section.Content",
             "Umb.Section.Media",
             "Umb.Section.Settings",
-            "Umb.Section.Members",
-            "Umb.Section.Translation",
             "DynamicImages.Section"
           ]
         }
@@ -63,6 +67,18 @@
         "icon": "icon-globe",
         "group": "common",
         "propertyEditorSchemaAlias": "Umbraco.Label"
+      }
+    },
+    {
+      "type": "propertyEditorUi",
+      "alias": "Smoke.PropertyEditorUi.VendonMachines",
+      "name": "Smoke MKK Automaten aus Vendon",
+      "element": "/App_Plugins/SmokeBackoffice/vendon-machines.js",
+      "meta": {
+        "label": "Automaten aus Vendon (Smoke MKK)",
+        "icon": "icon-box",
+        "group": "common",
+        "propertyEditorSchemaAlias": "Umbraco.Plain.Json"
       }
     },
     {
