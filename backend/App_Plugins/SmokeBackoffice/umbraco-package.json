@@ -58,6 +58,23 @@
       ]
     },
     {
+      "type": "dashboard",
+      "alias": "Smoke.Dashboard.ProductWishes",
+      "name": "Smoke MKK Product Wishes Dashboard",
+      "element": "/App_Plugins/SmokeBackoffice/product-wishes-dashboard.js",
+      "weight": 90,
+      "meta": {
+        "label": "Produktwünsche",
+        "pathname": "product-wishes"
+      },
+      "conditions": [
+        {
+          "alias": "Umb.Condition.SectionAlias",
+          "match": "Umb.Section.Content"
+        }
+      ]
+    },
+    {
       "type": "propertyEditorUi",
       "alias": "Smoke.PropertyEditorUi.Approval",
       "name": "Smoke MKK Freigabe",

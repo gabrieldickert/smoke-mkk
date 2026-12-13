@@ -165,6 +165,12 @@ static class Mail
         syncRun.From(string.Empty).To<CreateSyncRun>("sync-run-1");
         await new Upgrader(syncRun).ExecuteAsync(services.GetRequiredService<IMigrationPlanExecutor>(),
             services.GetRequiredService<ICoreScopeProvider>(), keyValues);
+
+        // §5.17 B12 (R-B27): the ProductWishVote table, its own plan.
+        var votes = new MigrationPlan("SmokeMkk.ProductWishVote");
+        votes.From(string.Empty).To<CreateProductWishVote>("product-wish-vote-1");
+        await new Upgrader(votes).ExecuteAsync(services.GetRequiredService<IMigrationPlanExecutor>(),
+            services.GetRequiredService<ICoreScopeProvider>(), keyValues);
     }
 
     // §5.4: every control character (CR, LF, tab and the rest) and the Unicode line/paragraph separators become a space, so a

@@ -38,6 +38,7 @@ public static class Seeder
         Site(content, types, services.GetRequiredService<IJsonSerializer>(), log);
         Catalog(content, types, log);
         Forms(content, types, log);
+        WishList(content, types, log);
         await EditorGroup(services.GetRequiredService<IUserGroupService>(), services.GetRequiredService<IShortStringHelper>(), log);
         await TrackingPermissions(services.GetRequiredService<IUserGroupService>(), types, log);
         await SettingsPermissions(services.GetRequiredService<IUserGroupService>(), types, log);
@@ -193,6 +194,20 @@ public static class Seeder
         }
         if (created + filled > 0) log.LogInformation("Forms seed: {Created} nodes created, {Filled} confirmation texts written.", created, filled);
         else log.LogInformation("Forms seed skipped: form pages, jobList and confirmation texts exist.");
+    }
+
+    // docs/PLAN.md §5.17 B12 (R-B27): the one productWishList "Produktwünsche" at the root, created and published once (guard: no
+    // productWishList exists, so an editor's changes to it are kept). The public POST adds unpublished productWish children; editors publish or delete them.
+    static void WishList(IContentService content, IContentTypeService types, ILogger log)
+    {
+        if (types.Get("productWishList") is null || types.Get("productWish") is null)
+        {
+            log.LogWarning("Product wish seed skipped: document types missing; is the uSync import done?");
+            return;
+        }
+        if (content.Count("productWishList") > 0) { log.LogInformation("Product wish seed skipped: productWishList exists."); return; }
+        Create(content, "Produktwünsche", "productWishList", null, _ => { });
+        log.LogInformation("Product wish seed: productWishList created.");
     }
 
     // §6 "New for R4" *seed* page.*: node name (→ route), form kind, heading, intro.

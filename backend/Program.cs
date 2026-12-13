@@ -83,7 +83,15 @@ builder.CreateUmbracoBuilder()
     .AddNotificationHandler<ContentSavingNotification, LocationMachines>()   // §5.14: picked Vendon machines → address, slug, validation
     .AddNotificationHandler<ContentSavedNotification, LocationMachines>()   // §5.14: … and the unpublished machine children
     .AddNotificationHandler<MediaSavingNotification, MediaDownscale>()   // §5.17 ST6: originals over 2400 px downscaled on save
+    .AddNotificationHandler<ContentDeletedNotification, ProductWishVotes>()   // §5.17 B12: a deleted wish takes its votes along
     .Build();
+// §5.17 L5 showInBanner (R-B27): the Delivery API's own response builder, wrapped so a banner whose category has showInBanner
+// off is never delivered (query, item, children — every content endpoint goes through it).
+var deliveryBuilder = builder.Services.Last(d => d.ServiceType == typeof(Umbraco.Cms.Core.DeliveryApi.IApiContentResponseBuilder));
+builder.Services.Remove(deliveryBuilder);
+builder.Services.Add(new ServiceDescriptor(typeof(Umbraco.Cms.Core.DeliveryApi.IApiContentResponseBuilder), sp => new BannerGate(
+    (Umbraco.Cms.Core.DeliveryApi.IApiContentResponseBuilder)(deliveryBuilder.ImplementationInstance ?? deliveryBuilder.ImplementationFactory?.Invoke(sp)
+        ?? ActivatorUtilities.CreateInstance(sp, deliveryBuilder.ImplementationType!))), deliveryBuilder.Lifetime));
 // §5.17 A4 (R-B26): TOTP two-factor sign-in for backoffice users through Umbraco's own provider interface (own RFC 6238 code,
 // no package). UMBRACO_REQUIRE_2FA=true (compose) makes it mandatory: TwoFactorRequired blocks the Management API for a
 // signed-in user without 2FA except what the setup needs, and the SmokeBackoffice entry point opens the setup. Default false.
@@ -107,6 +115,7 @@ builder.Services.AddSingleton<FormTokens>();
 builder.Services.AddSingleton<FaultSites>();
 builder.Services.AddSingleton<MailQueue>();
 builder.Services.AddHostedService<MailSender>();
+builder.Services.AddSingleton<ProductWishVotes>();   // §5.17 B12 votes (ProductWishVote table)
 // K8 rate limit, ASP.NET Core's built-in limiter, only on POST /api/forms/*: 5 per client IP per 10 minutes over all four
 // forms (sliding window), then 60 per minute per form route in total. The per-IP limiter runs first, so a blocked client does
 // not use up the shared minute. IPs live only in the limiter's memory. The client IP is RemoteIpAddress after the forwarded
@@ -116,7 +125,12 @@ builder.Services.AddHostedService<MailSender>();
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    // §5.17 B12 (R-B27): the product-wish POSTs (new wish, vote) get the same two rules — 5 per client IP per 10 minutes, then
+    // 60 per minute in total — in their own partitions, so voting does not use up a visitor's contact-form allowance.
+    // ponytail: 5 per 10 minutes also caps votes (a visitor voting for a 6th wish within 10 minutes gets 429); raise the
+    // `wish ip` permits if OMS sees that in practice.
     static bool FormPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method) && c.Request.Path.StartsWithSegments("/api/forms");
+    static bool WishPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method) && c.Request.Path.StartsWithSegments("/api/product-wishes");
     static bool LoginPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method)
         && c.Request.Path.Equals("/umbraco/management/api/v1/security/back-office/login", StringComparison.OrdinalIgnoreCase);
     static RateLimitPartition<string> PerIp(string key, int permits) => RateLimitPartition.GetSlidingWindowLimiter(key,
@@ -124,9 +138,10 @@ builder.Services.AddRateLimiter(o =>
     o.GlobalLimiter = PartitionedRateLimiter.CreateChained(
         PartitionedRateLimiter.Create<HttpContext, string>(c =>
             FormPost(c) ? PerIp("ip " + c.Connection.RemoteIpAddress, 5) :
+            WishPost(c) ? PerIp("wish ip " + c.Connection.RemoteIpAddress, 5) :
             LoginPost(c) ? PerIp("login " + c.Connection.RemoteIpAddress, 10) : RateLimitPartition.GetNoLimiter("")),
-        PartitionedRateLimiter.Create<HttpContext, string>(c => !FormPost(c) ? RateLimitPartition.GetNoLimiter("") :
-            RateLimitPartition.GetFixedWindowLimiter("route " + Forms.KindOf(c.Request.Path),
+        PartitionedRateLimiter.Create<HttpContext, string>(c => !FormPost(c) && !WishPost(c) ? RateLimitPartition.GetNoLimiter("") :
+            RateLimitPartition.GetFixedWindowLimiter("route " + (WishPost(c) ? "product-wishes" : Forms.KindOf(c.Request.Path)),
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
 });
 // The client IP behind Nuxt (PM decision, R-B4): X-Forwarded-For, one hop, and only from a peer that
@@ -236,6 +251,7 @@ static void SelfChecks()
     Vendon.CheckAvailability();   // B12 traffic light against the Lastenheft cases
     VendonSync.Check();           // §5.7 address parse, [NN]/label, slug rule
     Totp.Check();                 // §5.17 A4 RFC 6238 test vectors, ±1 step window, Base32
+    ProductWishes.Check();        // §5.17 B12 vote cookie format and hash, wish name clean-up
     if (VendonPhotos.Allowed("https://cloud.vendon.net/images/vending_pic/1_large.jpg") is null
         || VendonPhotos.Allowed("http://CLOUD.vendon.net/x.jpg") is null
         || VendonPhotos.Allowed("https://cloud.vendon.net.evil.example/x.jpg") is not null
@@ -356,6 +372,14 @@ void MapApi(IEndpointRouteBuilder api)
 
     api.MapPost("/api/forms/{kind}", SubmitForm);
 
+    // §5.17 B12 product wishes (R-B27). Published wishes under the published productWishList, German alphabetical order, key
+    // and name only — never a vote count (counts exist only on the backoffice ranking route).
+    api.MapGet("/api/product-wishes", (PublishedSite site) =>
+            Results.Ok(site.Wishes().OrderBy(w => w.Name, PublishedSite.German).Select(w => new ProductWishDto(w.Key, w.Name)).ToList()))
+        .AddEndpointFilter(NoStore);
+    api.MapPost("/api/product-wishes", SubmitWish);
+    api.MapPost("/api/product-wishes/{key:guid}/vote", Vote).AddEndpointFilter(NoStore);
+
     // NF10 like /health/vendon: one word, nothing else. A database error counts as unhealthy.
     api.MapGet("/health/mail", (MailQueue queue, ILoggerFactory logs) =>
         MailHealthy(queue, logs) ? Results.Text("healthy") : Results.Text("unhealthy", statusCode: StatusCodes.Status503ServiceUnavailable));
@@ -376,23 +400,9 @@ static bool MailHealthy(MailQueue queue, ILoggerFactory logs)
 static async Task<IResult> SubmitForm(string kind, HttpContext http, FormTokens tokens, FaultSites faults, PublishedSite site,
     MailQueue queue, ILoggerFactory logs)
 {
-    const int maxBody = 32 * 1024;
     if (!Forms.Kinds.Contains(kind)) return Results.Problem(statusCode: StatusCodes.Status404NotFound);
-    if (!http.Request.HasJsonContentType()) return Results.Problem(statusCode: StatusCodes.Status415UnsupportedMediaType);
-    if (http.Request.ContentLength > maxBody) return Results.Problem(statusCode: StatusCodes.Status413PayloadTooLarge);
-    if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = maxBody;   // chunked bodies
-    JsonElement body;
-    try { body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body, cancellationToken: http.RequestAborted); }
-    catch (BadHttpRequestException e) when (e.StatusCode == StatusCodes.Status413PayloadTooLarge)
-    { return Results.Problem(statusCode: StatusCodes.Status413PayloadTooLarge); }
-    catch (JsonException) { return Results.Problem(statusCode: StatusCodes.Status400BadRequest); }
-    if (body.ValueKind != JsonValueKind.Object) return Results.Problem(statusCode: StatusCodes.Status400BadRequest);
-
-    var honeypot = body.TryGetProperty("website", out var w) ? w : default;
-    var token = body.TryGetProperty("token", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-    if (honeypot.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) && !(honeypot.ValueKind == JsonValueKind.String && honeypot.GetString() == "")
-        || !tokens.Valid(token))
-        return Results.Problem(statusCode: StatusCodes.Status400BadRequest);
+    var (error, body) = await ReadForm(http, tokens);
+    if (error is not null) return error;
 
     var fields = new FormFields(body);
     var form = kind switch
@@ -422,6 +432,76 @@ static async Task<IResult> SubmitForm(string kind, HttpContext http, FormTokens 
     queue.Enqueue(rows);
     logs.CreateLogger("SmokeMkk.Cms.Forms").LogInformation("Form {Kind} queued as mail {Ids}.", kind, string.Join(",", rows.Select(r => r.Id)));
     return Results.NoContent();
+}
+
+// The K8/K9 part every public JSON POST shares (§5.4 forms, §5.17 product wishes): 415 not JSON → 413 over 32 KB → 400 unreadable
+// JSON or not an object → 400 honeypot `website` not empty or `token` invalid (no field errors). Error null = go on with Body.
+static async Task<(IResult? Error, JsonElement Body)> ReadForm(HttpContext http, FormTokens tokens)
+{
+    const int maxBody = 32 * 1024;
+    static IResult Status(int code) => Results.Problem(statusCode: code);
+    if (!http.Request.HasJsonContentType()) return (Status(StatusCodes.Status415UnsupportedMediaType), default);
+    if (http.Request.ContentLength > maxBody) return (Status(StatusCodes.Status413PayloadTooLarge), default);
+    if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = maxBody;   // chunked bodies
+    JsonElement body;
+    try { body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body, cancellationToken: http.RequestAborted); }
+    catch (BadHttpRequestException e) when (e.StatusCode == StatusCodes.Status413PayloadTooLarge) { return (Status(StatusCodes.Status413PayloadTooLarge), default); }
+    catch (JsonException) { return (Status(StatusCodes.Status400BadRequest), default); }
+    if (body.ValueKind != JsonValueKind.Object) return (Status(StatusCodes.Status400BadRequest), default);
+
+    var honeypot = body.TryGetProperty("website", out var w) ? w : default;
+    var token = body.TryGetProperty("token", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+    if (honeypot.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) && !(honeypot.ValueKind == JsonValueKind.String && honeypot.GetString() == "")
+        || !tokens.Valid(token))
+        return (Status(StatusCodes.Status400BadRequest), default);
+    return (null, body);
+}
+
+// POST /api/product-wishes, docs/PLAN.md §5.17 B12: { name, website, token } → ReadForm's checks → 400 field error on `name`
+// (required · tooLong, the §5.4 codes) → 204 once the wish exists as an unpublished productWish under productWishList; editors
+// publish or delete it. 503 when the productWishList node is missing (doc types not imported yet). No mail. The 429 comes from
+// the rate limiter. The log names the node id only, never the text.
+static async Task<IResult> SubmitWish(HttpContext http, FormTokens tokens, IContentService content, ILoggerFactory logs)
+{
+    var (error, body) = await ReadForm(http, tokens);
+    if (error is not null) return error;
+    var fields = new FormFields(body);
+    var name = ProductWishes.Clean(fields.Text("name", int.MaxValue));
+    if (!fields.Errors.ContainsKey("name"))
+    {
+        if (name.Length == 0) fields.Fail("name", "required");
+        else if (name.Length > ProductWishes.MaxName) fields.Fail("name", "tooLong");
+    }
+    if (fields.Errors.Count > 0) return Results.ValidationProblem(fields.Errors);
+
+    if (content.GetRootContent().FirstOrDefault(c => c.ContentType.Alias == "productWishList" && !c.Trashed) is not { } list)
+        return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable);
+    var wish = content.Create(name, list, "productWish", ProductWishes.SuperUser);
+    if (!content.Save(wish, ProductWishes.SuperUser).Success)
+        return Results.Problem(statusCode: StatusCodes.Status500InternalServerError);
+    logs.CreateLogger("SmokeMkk.Cms.ProductWishes").LogInformation("Product wish {Id} created (unpublished).", wish.Id);
+    return Results.NoContent();
+}
+
+// POST /api/product-wishes/{key}/vote, §5.17 B12: 404 no published wish with that key (under the published list) → the smk_vote
+// cookie (a missing or malformed one is replaced by 128 random bits, Base64url) → 204 vote stored as SHA-256 of the cookie, or
+// 409 this cookie has voted for this wish. No body, no IP, no count in any answer. Cookie: HttpOnly, Secure on https,
+// SameSite=Strict, 24 months, Path limited to these routes (the browser sends it nowhere else).
+static IResult Vote(Guid key, HttpContext http, PublishedSite site, ProductWishVotes votes)
+{
+    if (!site.Wishes().Any(w => w.Key == key)) return Results.Problem(statusCode: StatusCodes.Status404NotFound);
+    var cookie = http.Request.Cookies[ProductWishes.Cookie];
+    if (ProductWishes.Hash(cookie) is not { } hash)
+    {
+        cookie = ProductWishes.NewCookie();
+        hash = ProductWishes.Hash(cookie)!;
+        http.Response.Cookies.Append(ProductWishes.Cookie, cookie, new CookieOptions
+        {
+            HttpOnly = true, Secure = http.Request.IsHttps, SameSite = SameSiteMode.Strict, MaxAge = TimeSpan.FromDays(730),
+            Path = "/api/product-wishes", IsEssential = true,
+        });
+    }
+    return votes.Add(key, hash) ? Results.NoContent() : Results.Problem(statusCode: StatusCodes.Status409Conflict);
 }
 
 // Pflichtenheft B2: inventory and search answers are never stored by a browser or proxy, error answers included.
@@ -487,6 +567,102 @@ record VendonSyncDto(int Changes);   // §5.7 "Manual pass" (R-B20): values writ
 record UnassignedMachineDto(int Number, string Name, string Address);   // §5.14 (R-B23): no Vendon id, key or URL
 record FaultLocationDto(int Id, string Name, List<FaultMachineDto> Machines);
 record FaultMachineDto(int Number, string Label);
+record ProductWishDto(Guid Key, string Name);   // §5.17 B12 public: no count
+record ProductWishRankDto(Guid Key, string Name, int Votes, bool Published);   // §5.17 B12 backoffice ranking only
+
+// docs/PLAN.md §5.17 B12 (R-B27): product wishes and their votes. A wish is a productWish node under the one productWishList
+// (name = node name, ≤ 100); a vote is a ProductWishVote row (WishKey, TokenHash = lower-case hex SHA-256 of the smk_vote
+// cookie, CreatedUtc), unique on the pair. No IP, no count outside the backoffice.
+static class ProductWishes
+{
+    public const string Cookie = "smk_vote";
+    public const int MaxName = 100;
+    public const int SuperUser = -1;   // Umbraco's super user, as in the seeder: the API creates the node, editors decide
+
+    public static string NewCookie() => System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
+
+    // The stored form of a cookie, or null unless it is exactly 22 Base64url characters (128 bits) — anything else is replaced.
+    public static string? Hash(string? cookie)
+    {
+        if (cookie is not { Length: 22 } || !cookie.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) return null;
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(cookie)));
+    }
+
+    // Control characters (CR, LF, tab …) and runs of whitespace become one space, then trimmed: a node name stays one line.
+    public static string Clean(string name) =>
+        Regex.Replace(string.Concat(name.Select(c => char.IsControl(c) ? ' ' : c)), @"\s+", " ").Trim();
+
+    // Startup self-check (B2): cookie format, hash shape, clean-up.
+    public static void Check()
+    {
+        void Expect(bool ok, string what) { if (!ok) throw new InvalidOperationException($"Product wish self-check failed: {what}."); }
+        var cookie = NewCookie();
+        Expect(cookie.Length == 22 && Hash(cookie) is { Length: 64 } h && h.All(char.IsAsciiHexDigitLower), "new cookie");
+        Expect(NewCookie() != cookie, "cookie not random");
+        Expect(Hash("abc-_ABC0123456789xyzQ") == Convert.ToHexStringLower(SHA256.HashData("abc-_ABC0123456789xyzQ"u8)), "hash");
+        Expect(Hash(null) is null && Hash("") is null && Hash(cookie + "A") is null && Hash("AAAAAAAAAAAAAAAAAAAAA=") is null
+            && Hash("AAAAAAAAAAAAAAAAAAAA+/") is null, "malformed cookie accepted");
+        Expect(Clean("  Club\r\nMate \t Zero ") == "Club Mate Zero" && Clean("\n\t ") == "", "clean-up");
+    }
+}
+
+// The votes table and its plan step (Mail.MigrateAsync runs plan "SmokeMkk.ProductWishVote"). Created with plain SQL so the
+// columns are exactly §5.17's: uniqueidentifier, char(64), datetime2; the primary key is the pair (one vote per cookie and wish).
+public class CreateProductWishVote(Umbraco.Cms.Infrastructure.Migrations.IMigrationContext context) : Umbraco.Cms.Infrastructure.Migrations.AsyncMigrationBase(context)
+{
+    public const string Table = "ProductWishVote";
+
+    protected override Task MigrateAsync()
+    {
+        if (!TableExists(Table))
+            Execute.Sql($"CREATE TABLE [{Table}] ([WishKey] uniqueidentifier NOT NULL, [TokenHash] char(64) NOT NULL, [CreatedUtc] datetime2 NOT NULL, "
+                + $"CONSTRAINT [PK_{Table}] PRIMARY KEY ([WishKey], [TokenHash]))").Do();
+        return Task.CompletedTask;
+    }
+}
+
+// Reads and writes ProductWishVote; also the ContentDeleted handler, so emptying a wish from the recycle bin deletes its votes.
+class ProductWishVotes(Umbraco.Cms.Infrastructure.Scoping.IScopeProvider scopes)
+    : Umbraco.Cms.Core.Events.INotificationHandler<ContentDeletedNotification>
+{
+    const string Table = CreateProductWishVote.Table;
+
+    // true = stored; false = this cookie already voted for this wish (also when a parallel request won the race).
+    public bool Add(Guid wish, string hash)
+    {
+        using var scope = scopes.CreateScope();
+        try
+        {
+            var rows = scope.Database.Execute($"INSERT INTO [{Table}] ([WishKey], [TokenHash], [CreatedUtc]) SELECT @0, @1, @2 "
+                + $"WHERE NOT EXISTS (SELECT 1 FROM [{Table}] WHERE [WishKey] = @0 AND [TokenHash] = @1)", wish, hash, DateTime.UtcNow);
+            scope.Complete();
+            return rows == 1;
+        }
+        catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number is 2627 or 2601) { return false; }
+    }
+
+    public Dictionary<Guid, int> Counts()
+    {
+        using var scope = scopes.CreateScope(autoComplete: true);
+        return scope.Database.Fetch<VoteCount>($"SELECT [WishKey], COUNT(*) AS [Votes] FROM [{Table}] GROUP BY [WishKey]")
+            .ToDictionary(c => c.WishKey, c => c.Votes);
+    }
+
+    public void Handle(ContentDeletedNotification notification)
+    {
+        var keys = notification.DeletedEntities.Where(c => c.ContentType.Alias == "productWish").Select(c => c.Key).ToList();
+        if (keys.Count == 0) return;
+        using var scope = scopes.CreateScope();
+        foreach (var key in keys) scope.Database.Execute($"DELETE FROM [{Table}] WHERE [WishKey] = @0", key);
+        scope.Complete();
+    }
+
+    public class VoteCount
+    {
+        public Guid WishKey { get; set; }
+        public int Votes { get; set; }
+    }
+}
 
 // §5.4 form bodies → mail: per-kind field rules (max lengths and required fields as in §5.4) and the German labels of §6
 // "New for R4", which are also the `Feld:` labels in the notification. Choices are stored as the wire value and mailed as
@@ -674,8 +850,8 @@ class FaultSites(IContentService content, IContentTypeService types, Umbraco.Cms
     public List<FaultLocationDto> Get()
     {
         if (cached is { } c && c.At > DateTime.UtcNow.AddSeconds(-60)) return c.Locations;
-        var machines = All("machine").ToLookup(m => m.ParentId);
-        var list = All("location").OrderBy(l => l.Name, PublishedSite.German)
+        var machines = All(content, types, scopes, "machine").ToLookup(m => m.ParentId);
+        var list = All(content, types, scopes, "location").OrderBy(l => l.Name, PublishedSite.German)
             .Select(l => new FaultLocationDto(l.Id, l.Name ?? "", machines[l.Id]
                 .Select(m => new FaultMachineDto(m.GetValue<int>("number"), (m.GetValue<string>("label") ?? "").Trim()))
                 .Where(m => m.Number > 0).OrderBy(m => m.Number).ToList()))
@@ -684,7 +860,9 @@ class FaultSites(IContentService content, IContentTypeService types, Umbraco.Cms
         return list;
     }
 
-    List<Umbraco.Cms.Core.Models.IContent> All(string alias)
+    // Every node of one type, unpublished included, trashed excluded (also the §5.17 B12 ranking).
+    public static List<Umbraco.Cms.Core.Models.IContent> All(IContentService content, IContentTypeService types,
+        Umbraco.Cms.Core.Scoping.ICoreScopeProvider scopes, string alias)
     {
         var result = new List<Umbraco.Cms.Core.Models.IContent>();
         if (types.Get(alias) is not { } type) return result;
@@ -716,6 +894,9 @@ class PublishedSite(IDocumentNavigationQueryService nav, IPublishedContentCache 
             Text(m, "label") ?? "", m));
 
     public IEnumerable<MachineNode> Machines() => Locations().SelectMany(Machines);
+
+    // §5.17 B12: the published productWish nodes under the published productWishList.
+    public IEnumerable<IPublishedContent> Wishes() => Roots("productWishList").SelectMany(l => Children(l, "productWish"));
 
     // §5.3 read side: the published category nodes (key → L5 switches, display name, position in the backoffice order) and
     // the published product nodes (productKey → editor fields). Read per request from the published cache, no content service.
@@ -1025,6 +1206,53 @@ public class VendonSyncController : Umbraco.Cms.Api.Management.Controllers.Manag
     public Microsoft.AspNetCore.Mvc.IActionResult Unassigned() =>
         Ok((HttpContext.RequestServices.GetService<VendonSync>()?.UnassignedMachines() ?? [])
             .Select(u => new UnassignedMachineDto(u.Number, u.Name, u.Address)).ToList());
+}
+
+// docs/PLAN.md §5.17 B12 (R-B27): GET /umbraco/management/api/v1/smoke/product-wishes/ranking → 200 [{key, name, votes,
+// published}] for the "Produktwünsche" dashboard: every productWish not in the recycle bin (unpublished ones too, so editors see
+// new wishes), most votes first, then name (German order). Any signed-in backoffice user (no token → 401), like the sync button.
+// The only place vote counts leave the database.
+[Asp.Versioning.ApiVersion("1.0")]
+[Microsoft.AspNetCore.Mvc.ApiExplorerSettings(GroupName = "Smoke")]
+[Umbraco.Cms.Api.Management.Routing.VersionedApiBackOfficeRoute("smoke")]
+public class ProductWishRankingController : Umbraco.Cms.Api.Management.Controllers.ManagementApiControllerBase
+{
+    [Microsoft.AspNetCore.Mvc.HttpGet("product-wishes/ranking")]
+    public Microsoft.AspNetCore.Mvc.IActionResult Ranking()
+    {
+        var services = HttpContext.RequestServices;
+        var counts = services.GetRequiredService<ProductWishVotes>().Counts();
+        return Ok(FaultSites.All(services.GetRequiredService<IContentService>(), services.GetRequiredService<IContentTypeService>(),
+                services.GetRequiredService<Umbraco.Cms.Core.Scoping.ICoreScopeProvider>(), "productWish")
+            .Select(w => new ProductWishRankDto(w.Key, w.Name ?? "", counts.GetValueOrDefault(w.Key), w.Published))
+            .OrderByDescending(w => w.Votes).ThenBy(w => w.Name, PublishedSite.German)
+            .ToList());
+    }
+}
+
+// docs/PLAN.md §5.17 L5 showInBanner (R-B27): wraps the Delivery API's content response builder (registered in Program.cs).
+// A banner with a picked category is delivered only while that category is published with showInBanner on; a banner without a
+// category is delivered as before. Fails closed: a picked category that is unpublished or deleted hides the banner too. The
+// Delivery API leaves out an item its builder returns null for (query, children) and answers 404 for it (by id or route).
+// Read per request from the published cache (drafts in preview), so a switched category acts with the next read.
+// ponytail: the query's `total` still counts a hidden banner; the frontend reads the items, never the total.
+class BannerGate(Umbraco.Cms.Core.DeliveryApi.IApiContentResponseBuilder inner) : Umbraco.Cms.Core.DeliveryApi.IApiContentResponseBuilder
+{
+    public Umbraco.Cms.Core.Models.DeliveryApi.IApiContentResponse? Build(IPublishedContent content) =>
+        content.ContentType.Alias == "banner" && Hidden(content) ? null : inner.Build(content);
+
+    static bool Hidden(IPublishedContent banner)
+    {
+        var property = banner.GetProperty("category");
+        if (property?.GetSourceValue() is not string raw || string.IsNullOrWhiteSpace(raw) || raw.Trim() == "[]") return false;
+        var category = property.GetValue() switch
+        {
+            IPublishedContent c => c,
+            IEnumerable<IPublishedContent> list => list.FirstOrDefault(),
+            _ => null,
+        };
+        return category is null || !PublishedSite.Value<bool>(category, "showInBanner");
+    }
 }
 
 // docs/PLAN.md §5.17 A4 (R-B26): RFC 6238 TOTP — HMAC-SHA1, 30 s steps, 6 digits, accepted one step either side. The secret is
