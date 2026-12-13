@@ -1,0 +1,96 @@
+/*
+ * Adopted by login.js into the shadow roots of the auth screens only (docs/PLAN.md §9.1 R-B16): login,
+ * forgot/reset password, 2FA, invite, error/confirmation, and the logged-out page / session-timeout dialog
+ * (umb-auth-view). @font-face lives in login.css: fonts declared in the document work in shadow trees.
+ * Tokens from frontend/app/assets/main.css; button like the header pill "Kontakt".
+ *
+ * Contrast (WCAG): headings and links Off White on #12182A 15.0:1; button label Dark Purple #12101E on
+ * Pink #C4518F 4.4:1 at Anton 24 px (large text, >= 3:1; about 5.2:1 on hover with brightness 1.1);
+ * Pink focus ring on #12182A 4.1:1 (non-text, >= 3:1).
+ *
+ * ponytail: ids and tags are Umbraco 17.8.2's; see login.js.
+ */
+
+/* The logged-out page sits in the signed-in app, so it would take the user's theme background. */
+:host(umb-auth-view) {
+  background: #12182a;
+  color: #edecec;
+  font-family: "Figtree", ui-sans-serif, system-ui, sans-serif;
+}
+/* Its image panel repeats the wordmark as a corner logo; the panel exists only from 900 px. */
+#graphic #logo-on-image {
+  display: none;
+}
+
+/* Headings: the site's `heading` utility, Off White. */
+#greeting,
+#header h1 {
+  color: #edecec;
+  font-family: "Anton", "Arial Narrow", Impact, ui-sans-serif, sans-serif;
+  font-weight: 400;
+  font-synthesis: none;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+  line-height: 1.1;
+}
+:host(umb-auth-layout) {
+  --header-font-size: var(--umb-login-header-font-size, 2.5rem);
+  --header-secondary-font-size: var(--umb-login-header-secondary-font-size, 2rem);
+}
+@media only screen and (min-width: 900px) {
+  :host(umb-auth-layout) {
+    --header-font-size: var(--umb-login-header-font-size-large, 3.5rem);
+  }
+}
+:host(umb-auth-view) #greeting {
+  font-size: 3.5rem;
+}
+
+/* Primary buttons ("Anmelden", "Weiter", "Mit Umbraco anmelden"): the header pill "Kontakt". */
+uui-button[look='primary'],
+#auth-provider-button {
+  --uui-button-height: 48px;
+  --uui-button-font-size: 24px;
+  --uui-button-font-weight: 400;
+  --uui-button-border-radius: 9999px;
+  --uui-button-background-color: #c4518f;
+  --uui-button-background-color-hover: #c4518f;
+  --uui-button-border-color: #c4518f;
+  --uui-button-border-color-hover: #c4518f;
+  --uui-button-contrast: #12101e;
+  --uui-button-contrast-hover: #12101e;
+  --uui-focus-outline-color: #c4518f;
+  /* uui-button's inner <button> gets text-transform/letter-spacing from the UA sheet, not by inheritance;
+     login.js lets these two properties through (see BUTTON_CSS there). */
+  --smoke-button-transform: uppercase;
+  --smoke-button-tracking: 0.04em;
+  font-family: "Anton", "Arial Narrow", Impact, ui-sans-serif, sans-serif;
+  font-synthesis: none;
+  transition: filter 200ms;
+}
+uui-button[look='primary']:hover,
+#auth-provider-button:hover {
+  filter: brightness(1.1);
+}
+
+/* Text buttons and links ("Kennwort vergessen?", "Zurück zum Login"): Off White, underline on hover. */
+uui-button:not([look='primary']):not(#auth-provider-button) {
+  --uui-button-contrast: #edecec;
+  --uui-button-contrast-hover: #edecec;
+  --uui-button-background-color-hover: transparent;
+  --uui-focus-outline-color: #c4518f;
+}
+uui-button:not([look='primary']):not(#auth-provider-button):hover > :is(umb-localize, span),
+#resend a:hover {
+  text-decoration: underline;
+}
+#resend a {
+  color: #edecec;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  uui-button[look='primary'],
+  #auth-provider-button {
+    transition: none;
+  }
+}

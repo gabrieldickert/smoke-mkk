@@ -1,29 +1,51 @@
 /*
- * Backoffice login in the Smoke MKK look (docs/PLAN.md §5.8, colours §4.3 "Corporate identity").
- * Umbraco loads this file on every backoffice screen, so it only sets properties that nothing
- * outside the login screen reads: --umb-login-* on :root, and a few properties on <umb-auth>, the
- * element that exists only on /umbraco/login.
+ * Backoffice login in the Smoke MKK look (docs/PLAN.md §5.8, R-B16; tokens from frontend/app/assets/main.css).
+ * Umbraco loads this file on every backoffice screen, so it only contains what nothing signed-in reads:
+ * two @font-face rules (unused unless named), --umb-login-* on :root, and rules on <umb-auth>, the element
+ * that exists only on /umbraco/login. The auth screens' shadow DOM (heading, buttons, links, the logged-out
+ * page) is styled by auth.css, which login.js adopts into those elements only.
  *
- * ponytail: property names are those of umb-auth-layout / umb-login-page in Umbraco 17.8.2
- * (Umbraco.Web.UI.Login/src/components/...). Umbraco may rename them on upgrade; re-check those
- * files and this list after every Umbraco update.
+ * ponytail: property names are those of umb-auth-layout / umb-login-page / auth-styles.css in Umbraco 17.8.2
+ * (Umbraco.Web.UI.Login/src). Umbraco may rename them on upgrade; re-check those files after every update.
  *
- * 17.8.2 has no property for the heading font, so the heading stays in Umbraco's font (no Anton).
+ * Contrast (WCAG, on the page #12182A): Off White text 15.0:1, muted #A4A4AA 7.1:1, error #FB7185 6.6:1,
+ * field edge Off White 50 % 4.6:1 and Pink focus ring 4.1:1 (non-text, >= 3:1).
  */
+
+/* Fonts from frontend/public/fonts (copied; OFL texts next to them in fonts/). */
+@font-face {
+  font-family: "Anton";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/App_Plugins/SmokeLogin/fonts/anton-latin-400.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Figtree";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 900;
+  src: url("/App_Plugins/SmokeLogin/fonts/figtree-latin-wght.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
   --umb-login-background: #12182a;
   --umb-login-text-color: #edecec;
+  /* The logged-out page's heading (umb-auth-view). auth.css sets it too; this is the fallback. */
+  --umb-login-greeting-color: #edecec;
 
-  /* One value drives the heading, the "Kennwort vergessen?" text button and the primary button
-     fill. Light Blue: 5.00:1 as text on #12182A. (Pink #C4518F would be 4.14:1 as link text and
-     4.27:1 under the button's white label, both below 4.5:1.) */
+  /* Fallback for whatever auth.css does not restyle (uui-color-interactive): Light Blue, 5.00:1 as text. */
   --umb-login-primary-color: #6d88c2;
 
-  /* §5.10 "Login" (R-B14): the image panel shows the wordmark, centred and contained with generous
-     padding, on #0E0F18. The SVG is the one the login logo keys already use (wwwroot/umbraco/smoke-login/).
-     Umbraco:CMS:Content:LoginBackgroundImage stays at its default on purpose: umb-auth-layout renders
-     the panel only while that key has a value, and this property paints over it. The panel exists
-     only from 900 px; below that Umbraco hides it and shows LoginLogoImageAlternative (the wordmark). */
+  /* §5.10 "Login" (R-B14): the image panel shows the wordmark, centred and contained, on #0E0F18. The SVG is
+     the one the login logo keys already use (wwwroot/umbraco/smoke-login/). LoginBackgroundImage stays at its
+     default on purpose: umb-auth-layout renders the panel only while that key has a value, and this property
+     paints over it. The logged-out page (umb-auth-view) reads the same property. Below 900 px Umbraco hides
+     the panel and shows LoginLogoImageAlternative (the wordmark). */
   --umb-login-image: #0e0f18 url('/umbraco/smoke-login/logo-vereinfacht.svg') no-repeat center / min(60%, 480px) auto;
 
   --umb-login-button-border-radius: 9999px;
@@ -31,23 +53,88 @@
   --umb-login-curves-color: #c4518f;
 }
 
-/* No --umb-login-* property exists for these; <umb-auth> is only on the login page.
-   Button label Dark Purple on Light Blue 5.32:1 (Umbraco's white label: 3.53:1). Hover states,
-   which Umbraco paints in its own dark violet-blue (~2:1 here): button Off White with the Dark
-   Purple label 16.1:1, "Kennwort vergessen?" Off White 15.0:1. */
+/* Scoped to <umb-auth> (login app only). These inherit into its shadow tree: the body font, text colours,
+   error colour and the uui-input fields of the forgot/reset/2FA screens. */
+umb-auth.uui-font {
+  /* Umbraco gives <umb-auth> class uui-font, which sets Lato literally; the class in the selector outranks it. */
+  font-family: "Figtree", ui-sans-serif, system-ui, sans-serif;
+}
 umb-auth {
+  --uui-color-text: #edecec;
+  --uui-color-text-alt: #a4a4aa;
+  --uui-color-surface: #12182a;
+  --uui-color-focus: #c4518f;
+  --uui-color-invalid: #fb7185;
+  --uui-color-invalid-standalone: #fb7185;
+  --uui-color-danger-standalone: #fb7185;
+  /* Like the site's form fields (FormField.vue): 2 px Off White 50 % edge, 70 % on hover, Pink when focused. */
+  --uui-input-height: 48px;
+  --uui-input-background-color: #12182a;
+  --uui-input-border-width: 2px;
+  --uui-input-border-radius: 16px;
+  --uui-input-border-color: rgb(237 236 236 / 0.5);
+  --uui-input-border-color-hover: rgb(237 236 236 / 0.7);
+  --uui-input-border-color-focus: #c4518f;
   --uui-color-default-contrast: #12101e;
   --uui-color-default-emphasis: #edecec;
   --uui-color-interactive-emphasis: #edecec;
 }
 
+/* The login form is light DOM (slotted into <umb-auth>); Umbraco's auth-styles.css is appended after this
+   file, so every rule carries the `umb-auth` prefix to win on specificity. */
+umb-auth label {
+  font-size: 16px;
+  font-weight: 700;
+  color: #edecec;
+}
+umb-auth #username-input,
+umb-auth #password-input-span {
+  height: 48px;
+  margin-top: 6px;
+  padding: 0 16px;
+  border: 2px solid rgb(237 236 236 / 0.5);
+  border-radius: 16px;
+  background-color: #12182a;
+  color: #edecec;
+  font-size: 16px;
+  transition: border-color 200ms;
+}
+umb-auth #username-input:hover:not(:focus-within),
+umb-auth #password-input-span:hover:not(:focus-within) {
+  border-color: rgb(237 236 236 / 0.7);
+}
+umb-auth #username-input:focus-within,
+umb-auth #password-input-span:focus-within {
+  border-color: #c4518f;
+  outline: 2px solid #c4518f;
+  outline-offset: 2px;
+}
+umb-auth #password-input {
+  background: transparent;
+  color: #edecec;
+}
+umb-auth #password-show-toggle,
+umb-auth #password-show-toggle:hover {
+  color: #edecec;
+}
+umb-auth input:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px #12182a inset;
+  -webkit-text-fill-color: #edecec;
+}
+
 /* §5.10 "Login" (R-B14): hide the small corner logo on the image panel (#logo-on-image), which would only
-   repeat the wordmark. No --umb-login-* property exists for it; --umb-logo-display is the one umb-auth-layout
-   offers. Scoped to <umb-auth>, because the signed-in header logo reads the same property, and to >= 900 px,
-   because below that it also drives #logo-on-background, the only logo on a phone. From 900 px that
-   background logo is hidden by Umbraco anyway (--logo-alternative-display). */
+   repeat the wordmark. --umb-logo-display is the one property umb-auth-layout offers. Scoped to <umb-auth>,
+   because the signed-in header logo reads the same property, and to >= 900 px, because below that it also
+   drives #logo-on-background, the only logo on a phone. */
 @media only screen and (min-width: 900px) {
   umb-auth {
     --umb-logo-display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  umb-auth #username-input,
+  umb-auth #password-input-span {
+    transition: none;
   }
 }
