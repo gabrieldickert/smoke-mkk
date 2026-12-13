@@ -73,7 +73,8 @@
       "meta": {
         "culture": "de-de",
         "localizations": {
-          "dynamicImages": { "sectionName": "Teilen-Vorlagen" }
+          "dynamicImages": { "sectionName": "Teilen-Vorlagen" },
+          "speechBubbles": { "editContentUnpublishedHeader": "Nicht mehr veröffentlicht" }
         }
       }
     },

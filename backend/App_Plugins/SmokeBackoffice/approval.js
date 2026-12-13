@@ -81,7 +81,7 @@ export default class SmokeApprovalElement extends UmbLitElement {
     try {
       await umbConfirmModal(this, {
         headline: 'Ausblenden?',
-        content: 'Der Eintrag verschwindet von der Website (bis zu einer Minute Verzögerung). Gelöscht wird nichts; mit „Freigeben" ist er wieder da.',
+        content: 'Der Eintrag verschwindet von der Website (bis zu einer Minute Verzögerung). Gelöscht wird nichts; mit „Freigeben“ ist er wieder da.',
         confirmLabel: 'Ausblenden',
         cancelLabel: 'Abbrechen',
         color: 'danger',

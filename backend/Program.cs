@@ -207,7 +207,10 @@ await app.RunAsync();
 // docs/PLAN.md §5. Explicit routes outrank Umbraco's catch-all content route.
 void MapApi(IEndpointRouteBuilder api)
 {
-    api.MapGet("/health", () => "ok");
+    // Liveness, plus §5.13 K6 (R-B22): 503 `unhealthy` whenever /health/mail would say so, so the monitor's one URL sees a
+    // failed mail. Otherwise `ok` as before.
+    api.MapGet("/health", (MailQueue queue, ILoggerFactory logs) =>
+        MailHealthy(queue, logs) ? Results.Text("ok") : Results.Text("unhealthy", statusCode: StatusCodes.Status503ServiceUnavailable));
 
     // NF10 (docs/PLAN.md §5.2): healthy = the key is configured and every published machine has a poller entry that is not
     // stale by settings.staleMinutes (the inventory route's rule: an empty list, updatedAt null, is never stale). The body is
@@ -253,10 +256,11 @@ void MapApi(IEndpointRouteBuilder api)
         if (!stock.TryGetValue(id, out var entry))
             return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Stock not loaded yet.");
         var stale = Stale(entry, site.StaleMinutes());
+        var percent = site.LowPercent();   // B3 (R-B22): the threshold of this request
         var shown = Shown(entry, machine, site.Catalog()).ToList();
         return Results.Ok(new InventoryDto(id, entry.UpdatedAt,
             shown.OrderBy(s => s.Category.Order).ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
-                .Select(s => new InventoryItemDto(s.Item.ProductKey, s.Name, s.Category.Key, Availability(s, stale),
+                .Select(s => new InventoryItemDto(s.Item.ProductKey, s.Name, s.Category.Key, Availability(s, stale, percent),
                     s.Category.ShowPrice ? s.Item.PriceCents : null, s.Category.ShowSelection ? s.Item.Selections : [], Image(s)))
                 .ToList(),
             shown.Select(s => s.Category).Where(c => c.ShowFilter).DistinctBy(c => c.Key).OrderBy(c => c.Order)
@@ -266,15 +270,17 @@ void MapApi(IEndpointRouteBuilder api)
     // Product search over the poller's dictionary (docs/PLAN.md §4.2 "Product search", §5.2 B10, §5.3). No Vendon call, no
     // cache, Cache-Control: no-store. Only machines published right now (the dictionary keeps an entry of a machine
     // unpublished after it was polled), only rows the visibility rule shows on that machine, and only categories whose
-    // `searchable` is on — hidden products are never found. The query matches the productKey (folded Vendon name) or the
-    // folded display name. Sold-out included; per machine at most 5, best availability first (Available, Low, Unknown or
-    // L5-null, SoldOut), then name; machines by number — the frontend ranks machines with an available match first.
-    // ponytail: linear scan over ≈ 39 × 60 rows per request, fine for a decade.
+    // `searchable` is on — hidden products are never found. The query matches the Vendon name or the display name, both
+    // sides through Vendon.SearchFold (§5.13 B10, R-B22: ä → ae …, so kaese = käse). Sold-out included; per machine at most 5,
+    // best availability first (Available, Low, Unknown or L5-null, SoldOut), then name; machines by number — the frontend
+    // ranks machines with an available match first. Availability with the threshold of this request (B3, R-B22).
+    // ponytail: linear scan (and fold) over ≈ 39 × 60 rows per request, fine for a decade.
     api.MapGet("/api/search", (string? q, PublishedSite site) =>
     {
-        var query = Vendon.Fold(q ?? "");
+        var query = Vendon.SearchFold(q ?? "");
         if (query.Length is < 2 or > 60) return Results.Ok(new List<SearchHitDto>());
         var staleMinutes = site.StaleMinutes();
+        var percent = site.LowPercent();
         var catalog = site.Catalog();
         var hits = site.Machines().DistinctBy(m => m.Number)
             .Select(m => (Machine: m, Entry: stock.GetValueOrDefault(m.Number)))
@@ -283,10 +289,10 @@ void MapApi(IEndpointRouteBuilder api)
             {
                 var stale = Stale(x.Entry!, staleMinutes);
                 return new SearchHitDto(x.Machine.Number, Shown(x.Entry!, x.Machine, catalog)
-                    .Where(s => s.Category.Searchable && (s.Item.ProductKey.Contains(query, StringComparison.Ordinal)
-                        || Vendon.Fold(s.Name).Contains(query, StringComparison.Ordinal)))
-                    .OrderBy(s => SearchRank(Availability(s, stale))).ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase).Take(5)
-                    .Select(s => new SearchProductDto(s.Name, s.Category.Key, s.Category.ShowPrice ? s.Item.PriceCents : null, Availability(s, stale), Image(s)))
+                    .Where(s => s.Category.Searchable && (Vendon.SearchFold(s.Item.Name).Contains(query, StringComparison.Ordinal)
+                        || Vendon.SearchFold(s.Name).Contains(query, StringComparison.Ordinal)))
+                    .OrderBy(s => SearchRank(Availability(s, stale, percent))).ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase).Take(5)
+                    .Select(s => new SearchProductDto(s.Name, s.Category.Key, s.Category.ShowPrice ? s.Item.PriceCents : null, Availability(s, stale, percent), Image(s)))
                     .ToList());
             })
             .Where(h => h.Products.Count > 0)
@@ -305,12 +311,14 @@ void MapApi(IEndpointRouteBuilder api)
 
     // NF10 like /health/vendon: one word, nothing else. A database error counts as unhealthy.
     api.MapGet("/health/mail", (MailQueue queue, ILoggerFactory logs) =>
-    {
-        bool healthy;
-        try { healthy = queue.Healthy(); }
-        catch (Exception e) { logs.CreateLogger("SmokeMkk.Cms.Forms").LogWarning("Mail health check failed: {Error}.", e.GetType().Name); healthy = false; }
-        return healthy ? Results.Text("healthy") : Results.Text("unhealthy", statusCode: StatusCodes.Status503ServiceUnavailable);
-    });
+        MailHealthy(queue, logs) ? Results.Text("healthy") : Results.Text("unhealthy", statusCode: StatusCodes.Status503ServiceUnavailable));
+}
+
+// §5.4 /health/mail and §5.13 K6 /health: no Failed mail younger than 7 days; a database error counts as unhealthy.
+static bool MailHealthy(MailQueue queue, ILoggerFactory logs)
+{
+    try { return queue.Healthy(); }
+    catch (Exception e) { logs.CreateLogger("SmokeMkk.Cms.Forms").LogWarning("Mail health check failed: {Error}.", e.GetType().Name); return false; }
 }
 
 // POST /api/forms/{kind}, docs/PLAN.md §5.4. Order: 404 unknown kind → 415 not JSON → 413 over 32 KB (K9) → 400 unreadable
@@ -392,9 +400,10 @@ static IEnumerable<ShownRow> Shown(MachineStock entry, PublishedSite.MachineNode
         yield return new ShownRow(item, product, category, product?.DisplayName ?? item.Name);
     }
 }
-// L5: null when the category hides the traffic light; B13: Unknown when the list is stale.
-static Availability? Availability(ShownRow s, bool stale) =>
-    !s.Category.ShowAvailability ? null : stale ? SmokeMkk.Cms.Availability.Unknown : s.Item.Availability;
+// L5: null when the category hides the traffic light; B13: Unknown when the list is stale; else the traffic light from the
+// held counts at this request's settings.stockLowPercent (B3, R-B22).
+static Availability? Availability(ShownRow s, bool stale, int percent) =>
+    !s.Category.ShowAvailability ? null : stale ? SmokeMkk.Cms.Availability.Unknown : s.Item.AvailabilityAt(percent);
 // B8 + L5: the product image as a signed 400×400 WebP crop; built here because it needs the request (never in the poller).
 static string? Image(ShownRow s) => s.Category.ShowImage && s.Product is { } p ? PublishedSite.Image(p.Node) : null;
 

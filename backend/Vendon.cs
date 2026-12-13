@@ -33,9 +33,15 @@ record VendonSelection(
 // The poller's dictionary entry (docs/PLAN.md §4.2 "Vendon poll"): one machine's last list, still in Vendon's terms. Never sent
 // as is — the §5.3 routes project it per request through the visibility rule and the L5 switches (Program.cs). VendonIds and
 // the keyword Category stay on the server: the ids feed product.vendonIds, the category seeds product.category.
+// R-B22 (B3): Stock and Capacity are the group's summed counts, kept in memory only so the routes can apply the threshold read
+// at request time (AvailabilityAt). They never reach a DTO, a log line or an error: ignored by JSON, left out of ToString.
 record MachineStock(int MachineId, DateTime? UpdatedAt, List<StockItem> Items);
-record StockItem(string ProductKey, string Name, Category Category, Availability Availability, int? PriceCents, List<int> Selections,
-    List<int> VendonIds);
+record StockItem(string ProductKey, string Name, Category Category, [property: JsonIgnore] int Stock, [property: JsonIgnore] int Capacity,
+    int? PriceCents, List<int> Selections, List<int> VendonIds)
+{
+    public Availability AvailabilityAt(int percent) => Vendon.Availability(Stock, Capacity, percent);
+    public override string ToString() => ProductKey;
+}
 
 // docs/PLAN.md §4.2 "Stock traffic light" (B12): what visitors see instead of a stock count. Declaration order = sort order.
 // Unknown (B13, "Stale stock"): set per request by the inventory route when the list is older than VENDON_STALE_MINUTES.
@@ -43,8 +49,9 @@ public enum Availability { Available, Low, SoldOut, Unknown }
 
 // docs/PLAN.md §4.2 "Vendon poll" (B8). One loop for the whole fleet: every `interval`, fetch each published machine's stock
 // list from Vendon sequentially and replace its entry in `stock`; the inventory route answers from that dictionary.
-// Rebuild (R-B1): each pass reads the published `machine` nodes and the `settings` threshold from Umbraco's published
-// cache, so an editor's change acts on the next pass.
+// Rebuild (R-B1): each pass reads the published `machine` nodes from Umbraco's published cache, so an editor's change acts on
+// the next pass. The `settings` threshold is not read here since R-B22 (B3): the routes apply it per request to the counts
+// the entries hold in memory.
 // A failed fetch keeps the previous entry (stale beats empty); a failed pass never stops the loop.
 // The key lives only in the named client's Authorization header (Program.cs): never logged, never in a URL.
 // ponytail: 39 calls per pass around the clock; turn VENDON_POLL_SECONDS up if Vendon's quota complains, or fall back to
@@ -78,12 +85,11 @@ class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPo
     {
         var watch = Stopwatch.StartNew();
         var machines = site.Machines().Select(m => (m.Number, m.VendonId)).Distinct().OrderBy(m => m.Number).ToList();
-        var lowPercent = site.LowPercent();
         var client = http.CreateClient("vendon");
         var fetched = 0;
         foreach (var (id, vendonId) in machines)
         {
-            var items = await FetchAsync(client, id, vendonId, lowPercent, ct);
+            var items = await FetchAsync(client, id, vendonId, ct);
             if (items is null) continue;
             stock[id] = new MachineStock(id, items.Count == 0 ? null : DateTime.UtcNow, items);
             fetched++;
@@ -97,7 +103,7 @@ class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPo
     }
 
     // null = this fetch failed (already logged); the caller keeps the previous entry.
-    async Task<List<StockItem>?> FetchAsync(HttpClient client, int id, int vendonId, int lowPercent, CancellationToken ct)
+    async Task<List<StockItem>?> FetchAsync(HttpClient client, int id, int vendonId, CancellationToken ct)
     {
         try
         {
@@ -113,7 +119,7 @@ class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPo
                 log.LogWarning("Vendon answered without a result list for machine {MachineId}.", id);
                 return null;
             }
-            return Vendon.Map(products, lowPercent);
+            return Vendon.Map(products);
         }
         catch (Exception e) when ((e is HttpRequestException or TaskCanceledException or JsonException) && !ct.IsCancellationRequested)
         {
@@ -131,9 +137,10 @@ static class Vendon
     // every slot number of the group's rows, distinct and ascending (B7). B6 (§5.3): a row in a slot without a price counts,
     // and a group with no price at all keeps priceCents null ("ohne Preisangabe", never 0,00 €); a row in no slot at all
     // (no selections) is not in the machine and is ignored, as is a bookkeeping row (HiddenPrefixes, B10).
-    // The counts stay inside this method: only the Availability value leaves the server (B12). The stock ids stay on the
-    // server too (NF6): they go only into the product node's vendonIds.
-    public static List<StockItem> Map(List<VendonProduct> products, int lowPercent) =>
+    // The counts stay in memory (StockItem.Stock/Capacity, B3 since R-B22): only the Availability value leaves the server
+    // (B12), computed by the routes with the threshold of that request. The stock ids stay on the server too (NF6): they go
+    // only into the product node's vendonIds. B6 (R-B22): a lowest price of 0,00 € or below is null as well, never 0.
+    public static List<StockItem> Map(List<VendonProduct> products) =>
         products
             .Where(p => p.Type == "PRODUCT" && p.Name is not null && p.Selections is { Count: > 0 })
             .Select(p => (Name: CleanName(p.Name!), p.Amount, p.AmountMax, Selections: p.Selections!, StockId: Int(p.StockId),
@@ -141,8 +148,8 @@ static class Vendon
             .Where(p => p.Name.Length > 0 && !HiddenPrefixes.Any(h => p.Name.StartsWith(h, StringComparison.OrdinalIgnoreCase)))
             .GroupBy(p => Fold(p.Name), StringComparer.Ordinal)
             .Select(g => new StockItem(g.Key, g.First().Name, Categorize(g.First().Name),
-                Availability(g.Sum(p => p.Amount), g.Sum(p => p.AmountMax > 0 ? p.AmountMax.Value : 0), lowPercent),
-                g.SelectMany(p => p.Prices).ToList() is { Count: > 0 } prices ? Math.Max(0, (int)Math.Round(prices.Min() * 100)) : null,
+                g.Sum(p => p.Amount), g.Sum(p => p.AmountMax > 0 ? p.AmountMax.Value : 0),
+                g.SelectMany(p => p.Prices).ToList() is { Count: > 0 } prices && (int)Math.Round(prices.Min() * 100) is var cents and > 0 ? cents : null,
                 g.SelectMany(p => p.Selections).Select(s => Int(s.Selection)).OfType<int>().Distinct().Order().ToList(),
                 g.Select(p => p.StockId).OfType<int>().Distinct().Order().ToList()))
             .OrderBy(i => i.Category)
@@ -177,7 +184,7 @@ static class Vendon
 
     // docs/PLAN.md §4.2 "Stock traffic light" (B12), in this order: nothing left → SoldOut; capacity unknown → Available;
     // at or below `percent` of capacity → Low (integer maths, exactly at the threshold is Low); else Available (overstock too).
-    // The threshold is the `settings` node's `stockLowPercent` since the rebuild (Pflichtenheft B3), read once per pass.
+    // The threshold is the `settings` node's `stockLowPercent` (Pflichtenheft B3), read per request since R-B22.
     public static Availability Availability(int stock, int capacity, int percent) =>
         stock <= 0 ? Cms.Availability.SoldOut
         : capacity <= 0 ? Cms.Availability.Available
@@ -192,7 +199,8 @@ static class Vendon
 
     // The startup self-check — the one runnable check, no test project (docs/PLAN.md §10). A mismatch throws, so a broken rule
     // never serves a page. Pflichtenheft B2 cases at the default 45 % (no max → only Available or SoldOut), the R-B2 merge
-    // rule, B6 (no price → null) and the §5.3 visibility precedence (Pflichtenheft B11 + L5).
+    // rule, B6 (no price or 0 → null) and the §5.3 visibility precedence (Pflichtenheft B11 + L5). R-B22: one held entry
+    // judged at two thresholds (B3 per request), whole-word keywords (B9) and the search fold (B10).
     public static void CheckAvailability()
     {
         (string Case, Availability Actual, Availability Expected)[] cases =
@@ -201,10 +209,12 @@ static class Vendon
             ("max 10 / stock 0", Availability(0, 10, 45), Cms.Availability.SoldOut),
             ("max 10 / stock 5", Availability(5, 10, 45), Cms.Availability.Available),
             ("max 20 / stock 9", Availability(9, 20, 45), Cms.Availability.Low),
-            ("max 10+10 / stock 3+5", Map([Row(3, 10), Row(5, 10)], 45)[0].Availability, Cms.Availability.Low),
-            ("no max / stock 3", Map([Row(3, null)], 45)[0].Availability, Cms.Availability.Available),
-            ("no max / stock 1", Map([Row(1, null)], 45)[0].Availability, Cms.Availability.Available),
-            ("no max / stock 0", Map([Row(0, null)], 45)[0].Availability, Cms.Availability.SoldOut),
+            ("max 10+10 / stock 3+5", Map([Row(3, 10), Row(5, 10)])[0].AvailabilityAt(45), Cms.Availability.Low),
+            ("no max / stock 3", Map([Row(3, null)])[0].AvailabilityAt(45), Cms.Availability.Available),
+            ("no max / stock 1", Map([Row(1, null)])[0].AvailabilityAt(45), Cms.Availability.Available),
+            ("no max / stock 0", Map([Row(0, null)])[0].AvailabilityAt(45), Cms.Availability.SoldOut),
+            ("max 10 / stock 5 at 80 %", Map([Row(5, 10)])[0].AvailabilityAt(80), Cms.Availability.Low),
+            ("max 10 / stock 9 at 80 %", Map([Row(9, 10)])[0].AvailabilityAt(80), Cms.Availability.Available),
         ];
         var failed = cases.Where(c => c.Actual != c.Expected).Select(c => $"{c.Case}: {c.Actual}, expected {c.Expected}").ToList();
 
@@ -215,13 +225,28 @@ static class Vendon
             {"result":[
               {"stock_id":7,"type":"PRODUCT","name":"SM: Red Bull","amount":2,"amount_max":10,"selections":[{"price":2.5,"selection":"12"}]},
               {"stock_id":3,"type":"PRODUCT","name":"Red Bull","amount":1,"amount_max":10,"selections":[{"price":2,"selection":3},{"price":2,"selection":"A1"}]},
-              {"stock_id":9,"type":"PRODUCT","name":"Gratis Wasser","amount":1,"amount_max":10,"selections":[{"price":null,"selection":5}]}
+              {"stock_id":9,"type":"PRODUCT","name":"Gratis Wasser","amount":1,"amount_max":10,"selections":[{"price":null,"selection":5}]},
+              {"stock_id":11,"type":"PRODUCT","name":"Null Wasser","amount":1,"amount_max":10,"selections":[{"price":0,"selection":6},{"price":1,"selection":7}]}
             ]}
             """;
-        var merged = Map(JsonSerializer.Deserialize<VendonProducts>(twoRows, JsonSerializerOptions.Web)!.Result!, 45);
-        if (merged is not [{ ProductKey: "gratis wasser", PriceCents: null }, { ProductKey: "red bull", Name: "Red Bull", PriceCents: 200, Selections: [3, 12], VendonIds: [3, 7] } item]
+        var merged = Map(JsonSerializer.Deserialize<VendonProducts>(twoRows, JsonSerializerOptions.Web)!.Result!);
+        if (merged is not [{ ProductKey: "gratis wasser", PriceCents: null }, { ProductKey: "null wasser", PriceCents: null },
+                { ProductKey: "red bull", Name: "Red Bull", PriceCents: 200, Selections: [3, 12], VendonIds: [3, 7] } item]
             || item.ProductKey != Fold(item.Name))
-            failed.Add("merge / no price: " + JsonSerializer.Serialize(merged));
+            failed.Add("merge / no price: " + JsonSerializer.Serialize(merged));   // Stock/Capacity are [JsonIgnore]: no count in the message
+
+        // B9 (R-B22, PM): substrings as before, only "cola" is a whole word — "chocolate" no longer hits it.
+        (string Name, Category Expected)[] words =
+        [
+            ("Chocolate Chip Cookie", Category.Snack), ("Coca-Cola Zero", Category.Drink),
+            ("Only Grams 600 Puffs 1ml - Cherry", Category.Vape), ("Elf Bar 600 - Cola", Category.Vape),
+        ];
+        failed.AddRange(words.Where(w => Categorize(w.Name) != w.Expected).Select(w => $"keyword '{w.Name}': {Categorize(w.Name)}, expected {w.Expected}"));
+
+        // B10 (R-B22): kaese, käse, KÄSE (also decomposed) fold alike; ß → ss; other marks dropped.
+        if (SearchFold("kaese") != "kaese" || SearchFold("käse") != "kaese" || SearchFold(" KÄSE ") != "kaese"
+            || SearchFold("käse") != "kaese" || SearchFold("Straße") != "strasse" || SearchFold("Crème Brûlée") != "creme brulee")
+            failed.Add("search fold");
 
         // §5.3 precedence: (showProducts, hideHere, showHere, hiddenGlobally) → visible.
         (bool, bool, bool, bool, bool)[] visibility =
@@ -251,22 +276,37 @@ static class Vendon
         return string.Join(' ', n.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
-    // docs/PLAN.md §4.2 "Product search" (B9): accent- and case-insensitive key, the same rule the frontend uses for places.
+    // The productKey (§5.3, NF6): accent- and case-insensitive. Not the search fold any more (R-B22): changing this would re-key
+    // every product node with an umlaut, so it stays as the nodes were created.
     public static string Fold(string s) =>
         string.Concat(s.Normalize(NormalizationForm.FormD)
                 .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark))
             .ToLowerInvariant().Trim();
 
-    // docs/PLAN.md §4.2 "Category keywords": first list with a substring hit on the lower-cased name wins; none → Other.
+    // docs/PLAN.md §5.13 B10 (R-B22): the search fold, applied to the query and to every name searched — lower-case,
+    // ä → ae, ö → oe, ü → ue, ß → ss, then the remaining marks dropped; so kaese, käse and KÄSE find the same products.
+    // FormC first, so a decomposed "a + ¨" folds like "ä".
+    public static string SearchFold(string s) =>
+        string.Concat(s.Normalize(NormalizationForm.FormC).ToLowerInvariant()
+                .Replace("ä", "ae").Replace("ö", "oe").Replace("ü", "ue").Replace("ß", "ss")
+                .Normalize(NormalizationForm.FormD)
+                .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark))
+            .Trim();
+
+    // docs/PLAN.md §4.2 "Category keywords" with §5.13 B9 (R-B22, PM): the first list with a substring hit on the lower-cased
+    // name wins; none → Other. Only `cola` must be a whole word (\bcola\b), so "chocolate" no longer counts as a drink while
+    // "Coca-Cola" still does. Only new product nodes get this category (product.category is the editor's, §5.3).
     public static Category Categorize(string name)
     {
         var n = name.ToLowerInvariant();
         foreach (var (category, keywords) in Keywords)
-            if (keywords.Any(n.Contains)) return category;
+            if (keywords.Any(k => k == "cola" ? Cola.IsMatch(n) : n.Contains(k))) return category;
         return Category.Other;
     }
 
-    // ponytail: the rule is a substring list, not a brand database — it will misfile a few of the 2779 catalogue items
+    static readonly Regex Cola = new(@"\bcola\b", RegexOptions.CultureInvariant);
+
+    // ponytail: the rule is a substring list (`cola` a whole word since R-B22), not a brand database — it will misfile a few of the 2779 catalogue items
     // (`Smash - Schokolade` is a snack, `Gizeh - Hemp Grinder` an accessory, fine; an unknown brand lands in `Sonstiges`,
     // visibly). Upgrade path: the owner tags products in Vendon Cloud with the six category names, and the mapping reads
     // `stock.tags` instead — one function. A keyword change is a PM edit in docs/PLAN.md §4.2 first; this is a verbatim copy.
@@ -281,8 +321,7 @@ static class Vendon
         (Category.Tobacco, ["tobacco", "tabak", "pablo", "siberia", "snus", "pouches", "zigarett", "velo", "dry base", "hookain", "shisha", "nameless", "hasso", "holster", "almassiva", "argileh", "banger", "adalya", "aino", "al-waha", "7 days", "savu", "shades", "loyal", "moe's", "nakhla", "o's", "o`s", "true passion", "fadi", "element", "electro smog", "blackburn", "dschinni", "aqma", "babos", "maridan", "legacy", "lenon", "zomo", "fatality", "feders", "gun shot", "hard-korn", "havanna", "extreme", "xschischa", "zed ", "hookah", "da vinci", "fog your law", "aqua mentha"]),
         (Category.Drink, ["cola", "fanta", "sprite", "spezi", "red bull", "monster", "energy", "energie", "wasser", "water", "tea", "tee", "eiskaffe", "coffee", "kaffee", "saft", "juice", "drink", "getränk", "0,33", "0,5", "0.33", "0,25", "ml)", "ml ", "dose", "bier", "heineken", "krombacher", "corona", "desperados", "astra", "schlapp", "mooser", "pepsi", "7up", "mezzo mix", "mountain dew", "dr pepper", "powerade", "gatored", "capri", "arizona", "snapple", "ramune", "lipton", "moloko", "28 black", "silberpfeil", "rockstar", "effect", "smirnoff", "gordon", "gin ", "vodka", "morgan", "pitu", "gorbatschow", "msk", "jim beam", "calypso", "kool aid", "hawaiin punch", "big red", "cream soda", "aloe vera", "durstlöscher", "schwip schwap", "starbucks", "mr. brown", "scooper", "hot blood", "dirttea", "prime", "alkohol", "bembel", "schorle", "apfelwein"]),
         (Category.Snack, ["chips", "haribo", "kitkat", "kit kat", "twix", "mars", "snickers", "bueno", "kinder", "milka", "oreo", "schoko", "riegel", "keks", "cookie", "candy", "gummy", "gum", "airwaves", "hubba", "skittles", "skittels", "sour patch", "warheads", "takis", "cheetos", "chipseetos", "pringles", "pringels", "nic nac", "nic nak", "erdn", "peanut", "nuts", "m&m", "reese", "hostess", "bauli", "croissant", "cake", "kuchen", "donut", "pocky", "pepero", "ramen", "samyang", "jerky", "bifi", "salami", "pickle", "lutscher", "lollipop", "chup", "hitschies", "maoam", "jelly", "nerds", "toblerone", "maltesers", "mikado", "hanuta", "pick up", "mr.tom", "mr. beast", "ferrero", "nestle", "nestel", "cerali", "stroopwafel", "willis", "pretzel", "brezel", "flipz", "sticks", "spongebob", "popping", "airheads", "jolly rancher", "schokobon", "country", "snack", "sweets", "koala", "smash", "kinderini", "hot chip", "salt chip", "sunflower", "treats", "barbebells", "ibis", "space", "zinger", "lebensmittel", "klopfer", "herr's", "chio", "funny frisch", "flic", "pig", "brain blasterz", "striking", "fresh drink - jelly"]),
-    ];
-}
+    ];}
 
 // docs/PLAN.md §5.3 "Product nodes are created by the backend": after each poll pass, one `product` node under `productList`
 // per productKey that has no node yet (trashed ones count as existing), created and published in one scope, so the batch is
