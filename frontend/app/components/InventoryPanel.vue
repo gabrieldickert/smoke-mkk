@@ -15,7 +15,8 @@ import {
   type SearchHit,
 } from '~/utils/api'
 import { track } from '~/utils/analytics'
-import { fill, strings as S } from '~/utils/strings'
+import { fill, splitAt, strings as S } from '~/utils/strings'
+import { groupHours, isOpenAt } from '~/utils/hours'
 
 // docs/PLAN.md §4.3 F10 / F15: list of locations while none is selected; once one is, its header,
 // the machine picker (2+ machines) and the picked machine's stock. This list is the text fallback
@@ -171,6 +172,27 @@ const access = computed(() => {
   return null
 })
 
+// §5.15 opening hours (R-F15): runs of days with the same times; null when the editor entered none
+// (and on an older backend without the key). A closed run reads §6 hours.closed: the days in the
+// first column, the template's remainder ("geschlossen") in the second.
+const hours = computed(() => {
+  const rows = props.location?.openingHours
+  return rows?.length ? groupHours(rows) : null
+})
+const CLOSED_WORD = splitAt(S['hours.closed']).after.trim()
+// Open now, client-only: `now` stays null during SSR and hydration (so neither renders the badge
+// and nothing mismatches), is set on mount and ticks every 60 s.
+const now = ref<Date | null>(null)
+let clockTimer: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  now.value = new Date()
+  clockTimer = setInterval(() => (now.value = new Date()), 60_000)
+})
+const openNow = computed(() => {
+  const rows = props.location?.openingHours
+  return now.value && rows?.length ? isOpenAt(rows, now.value) : null
+})
+
 // §6 item.selection: "Nr. 12, 13"; null when Vendon gives no slot numbers (no badge).
 const selection = (i: InventoryItem) =>
   i.selections?.length ? fill(S['item.selection'], { list: i.selections.join(', ') }) : null
@@ -267,6 +289,7 @@ onMounted(() => document.addEventListener('visibilitychange', onVisibility))
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   clearInterval(refreshTimer)
+  clearInterval(clockTimer)
   controller?.abort()
   clearTimeout(searchTimer)
   clearTimeout(trackTimer)
@@ -702,6 +725,31 @@ const detailBox =
             </svg>
             <span class="min-w-0 break-words"><span class="sr-only">{{ S['access.label'] }}: </span>{{ access }}</span>
           </p>
+          <!-- §5.15 opening hours (R-F15): a two-column table (days | times), short enough for
+               375 px without scrolling; tabular figures keep the times aligned. The open-now badge is
+               word + dot like the stock badges (never colour alone; success 10.1:1,
+               destructive-foreground 6.6:1 on the background) and appears only after mount. -->
+          <div v-if="hours" class="mt-2 text-sm">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h4 id="hours-title" class="font-semibold">{{ S['hours.title'] }}</h4>
+              <span
+                v-if="openNow != null"
+                class="inline-flex items-center gap-1.5 whitespace-nowrap"
+                :class="openNow ? 'text-success' : 'text-destructive-foreground'"
+              >
+                <span class="size-2 rounded-full" :class="openNow ? 'bg-success' : 'bg-destructive'" aria-hidden="true" />
+                {{ openNow ? S['hours.openNow'] : S['hours.closedNow'] }}
+              </span>
+            </div>
+            <table class="mt-1 tabular-nums" aria-labelledby="hours-title">
+              <tbody>
+                <tr v-for="line in hours" :key="line.days">
+                  <th scope="row" class="py-0.5 pr-4 text-left align-top font-normal text-muted-foreground">{{ line.days }}</th>
+                  <td class="py-0.5">{{ line.times ?? CLOSED_WORD }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <!-- ST4 note: muted (7.1:1 on the page background), the editor's line breaks kept
                (pre-line), long words wrap instead of widening the panel. -->
           <p v-if="note" class="mt-1 text-sm whitespace-pre-line break-words text-muted-foreground">{{ note }}</p>

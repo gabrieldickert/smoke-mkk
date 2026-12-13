@@ -20,7 +20,11 @@ export interface Location {   // one map marker (B5)
   note: string | null;        // ST4 "Hinweis zum Aufstellort", plain text, may contain line breaks
   access: Access | null;      // ST8; null when the editor chose nothing
   photoUrl: string | null;    // ST6 site photo: ready-to-use URL built by the server (≤ 960 px wide, WebP), site-relative (/media/…)
+  openingHours: OpeningHoursRow[] | null;   // §5.15: null when empty; rows in editor order
 }
+
+export type Weekday = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
+export interface OpeningHoursRow { days: Weekday[]; from: string; to: string }   // §5.15: days in week order; HH:mm; to < from = past midnight
 
 export interface Machine {    // one vending machine; the id the inventory routes take
   id: number;

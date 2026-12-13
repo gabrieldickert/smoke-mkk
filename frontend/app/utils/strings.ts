@@ -55,6 +55,19 @@ export const strings = {
   'access.always': 'Rund um die Uhr geöffnet',
   'access.openingHours': 'Zu den Öffnungszeiten von {text}',
   'access.openingHoursNoText': 'Zu den Öffnungszeiten des Geschäfts', // §6 access.openingHours without text
+  // §5.15 (R-F15): opening-hours table in the location details. Day names: §5.15 "Mo Di Mi Do Fr Sa So".
+  'hours.title': 'Öffnungszeiten',
+  'hours.openNow': 'Jetzt geöffnet',
+  'hours.closedNow': 'Jetzt geschlossen',
+  'hours.closed': '{days} geschlossen',
+  'hours.range': '{from}–{to} Uhr',
+  'hours.day.Mon': 'Mo',
+  'hours.day.Tue': 'Di',
+  'hours.day.Wed': 'Mi',
+  'hours.day.Thu': 'Do',
+  'hours.day.Fri': 'Fr',
+  'hours.day.Sat': 'Sa',
+  'hours.day.Sun': 'So',
   'item.selection': 'Nr. {list}', // list joined with ", "
   'item.selection.label': 'Wahlnummer am Automaten',
   'banner.label': 'Aktion', // R3: aria-label of the A3 banner region
