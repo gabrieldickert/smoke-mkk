@@ -166,8 +166,8 @@ export function setConsent(analytics: boolean) {
 }
 
 // Custom events (§4.3 F44, §6 R4 L4): no free text, no personal data. No-op without consent and
-// gtag. form_submitted carries `{ form }` (partner · wholesale · contact · application, §5.13 L4)
-// only, sent after a successful post (FormShell.vue).
+// gtag. form_submitted carries `{ form }` (partner · wholesale · contact · application, §5.13 L4;
+// product_wish, §5.17 B12) only, sent after a successful post (FormShell.vue, ProductWishes.vue).
 export function track(name: 'location_opened' | 'search' | 'form_submitted', params: Record<string, string | number>) {
   if (loaded && GA_ID && consent() === true) window.gtag?.('event', name, params)
 }

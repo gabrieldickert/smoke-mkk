@@ -3,6 +3,7 @@
 // /umbraco/delivery. One key per node, so the layout and a page share a single request.
 import type {
   BannerContent,
+  CategoryFlags,
   HomeContent,
   JobContent,
   LegalContent,
@@ -15,8 +16,9 @@ interface ContentTypes {
   settings: SettingsContent
   impressum: LegalContent
   datenschutz: LegalContent
-  banner: BannerContent
+  banner: BannerContent[] // §5.17: all published banners, sort order
   jobs: JobContent[]
+  categories: CategoryFlags[] // §5.17 L5
   preview: PreviewState // §5.5: whether this visitor sees drafts (the smk_preview cookie)
 }
 

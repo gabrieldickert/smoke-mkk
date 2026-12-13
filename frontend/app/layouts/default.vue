@@ -13,8 +13,10 @@ const route = useRoute()
 const reduceMotion = useReducedMotion()
 
 const { data: settings } = await useContent('settings')
-// §5.3 A3: the published banner, if any (text "" = none). A failed read just shows no strip.
-const { data: banner } = await useContent('banner')
+// §5.3 A3: the first published banner without a location, if any. A failed read just shows no
+// strip. §5.17 (R-F16): banners with a location show only in that location's panel (InventoryPanel).
+const { data: banners } = await useContent('banner')
+const banner = computed(() => (Array.isArray(banners.value) ? banners.value : []).find((b) => !b.locationSlug) ?? null)
 // §5.5 preview (R-F5): true while this visitor carries a valid smk_preview cookie. SSR forwards the
 // cookie to the content route, so the badge and its bottom padding are in the first HTML (no shift).
 const { data: preview } = await useContent('preview')

@@ -83,12 +83,21 @@ export interface MediaImage {
   height: number
 }
 
-// §5.3 A3 banner (R-F3): the first published `banner` node by sort order. `text` is mandatory in
-// the backoffice, so text "" means no banner is published now (the strip is not rendered).
+// §5.3 A3 banner (R-F3): one published `banner` node. The content route sends every published
+// banner with text, in sort order (§5.17, R-F16): the header strip shows the first without a
+// location, a location's detail panel the first whose locationSlug is its slug.
 export interface BannerContent {
   text: string
   link: { href: string; newTab: boolean } | null // Multi URL Picker, max 1
   image: MediaImage | null // Media Picker, single image
+  locationSlug: string | null // §5.17 A3: the picked location's slug; null = header strip
+}
+
+// §5.17 L5 (R-F16): one `category` node's switches the site reads. name = its display name.
+export interface CategoryFlags {
+  name: string
+  allowWish: boolean // gates the product-wish section on the home page
+  inMetadata: boolean // listed in the home page's JSON-LD offer catalogue
 }
 
 // §5.4 formPage (R-F4): one of the four form pages, read by route. formKind decides the form.

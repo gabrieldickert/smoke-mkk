@@ -7,6 +7,7 @@
 import type { H3Event } from 'h3'
 import type {
   BannerContent,
+  CategoryFlags,
   FormPageContent,
   HomeContent,
   HomeSection,
@@ -192,14 +193,18 @@ interface Media {
 }
 const SAFE_HREF = /^(?:https?:\/\/|mailto:|tel:|\/(?!\/))/i
 
-function mapBanner(item: Item | undefined): BannerContent {
-  const p = item?.properties ?? {}
+// §5.17 A3 (R-F16): `location` is a single-node Content Picker, null or a 0–1 item array; with
+// `expand=properties[location]` the item carries its own properties, and with them the slug.
+function mapBanner(item: Item): BannerContent {
+  const p = item.properties ?? {}
   const l = (Array.isArray(p.link) ? p.link[0] : null) as Link | null
   const href = l ? `${l.url || l.route?.path || ''}${l.queryString ?? ''}` : ''
+  const loc = (Array.isArray(p.location) ? p.location[0] : null) as Item | null
   return {
     text: str(p.text).trim(),
     link: SAFE_HREF.test(href) ? { href, newTab: l?.target === '_blank' } : null,
     image: media(p.image),
+    locationSlug: str(loc?.properties?.slug).trim() || null,
   }
 }
 
@@ -250,10 +255,29 @@ export const getLegal = reader('content-legal', (slug: 'impressum' | 'datenschut
 )
 
 // §5.3: Umbraco returns only what is published now, so the A3 schedule needs no code here.
+// §5.17 (R-F16): every published banner with text, in sort order — the header strip takes the first
+// one without a location, a location's detail panel the first one for its slug. take=20, not 1: the
+// L5 showInBanner gate drops items on the Delivery API side while `total` still counts them, so the
+// first page can hold fewer items than asked for.
 export const getBanner = reader('content-banner', () => 'banner', async (preview) =>
-  mapBanner(
-    (await delivery<{ items?: Item[] }>('/?filter=contentType:banner&sort=sortOrder:asc&take=1', preview)).items?.[0],
-  ),
+  ((await delivery<{ items?: Item[] }>(
+    '/?filter=contentType:banner&sort=sortOrder:asc&take=20&expand=properties[location]',
+    preview,
+  )).items ?? [])
+    .map(mapBanner)
+    .filter((b) => b.text !== ''),
+)
+
+// §5.17 L5 (R-F16): the category switches the site itself needs — allowWish gates the product-wish
+// section, inMetadata picks the names for the home page's JSON-LD. name = the node's display name.
+export const getCategories = reader('content-categories', () => 'categories', async (preview) =>
+  ((await delivery<{ items?: Item[] }>('/?filter=contentType:category&sort=sortOrder:asc&take=20', preview)).items ?? [])
+    .map((c): CategoryFlags => ({
+      name: str(c.properties?.name).trim() || str(c.name).trim(),
+      allowWish: c.properties?.allowWish === true,
+      inMetadata: c.properties?.inMetadata === true,
+    }))
+    .filter((c) => c.name !== ''),
 )
 
 // §5.10 one node by route, answered by type: a formPage (§5.4: /standortpartner/, /grosshandel/,

@@ -153,6 +153,14 @@ const photo = computed(() => {
   return { url: m.pictureUrl, alt }
 })
 
+// §5.17 A3 (R-F16): the first published banner picked for this location, at the top of its details.
+// Same request as the layout's header strip (shared useContent key, already loaded by it).
+const { data: banners } = useContent('banner')
+const locationBanner = computed(() => {
+  const slug = props.location?.slug
+  return (slug && (Array.isArray(banners.value) ? banners.value : []).find((b) => b.locationSlug === slug)) || null
+})
+
 // Site details (§5.2 ST4/ST6/ST8, §6 "New for R2"). Each is null when the editor left it empty, so
 // a location without them renders no element and no gap. `?.`/`??`: an R1 backend omits the keys.
 const sitePhoto = computed(() =>
@@ -679,6 +687,53 @@ const detailBox =
           </div>
           <!-- R-F2: back button and name stay put; everything below scrolls as one (detailBox). -->
           <div :class="detailBox">
+          <!-- §5.17 A3 (R-F16): this location's banner, first in the details. The header strip's
+               language at panel size: Off White on Blue (--muted, 10.8:1), bold, the logo-gradient
+               rule along its bottom edge; the image decorative (alt=""), its box reserved; the whole
+               text is the link when one is set (≥ 44 px, Pink underline as the cue). No motion. -->
+          <section
+            v-if="locationBanner"
+            :aria-label="S['banner.label']"
+            class="mt-2 overflow-hidden rounded-2xl bg-muted text-sm font-bold text-foreground"
+          >
+            <div class="flex min-h-11 items-center gap-3 px-3 py-1.5">
+              <img
+                v-if="locationBanner.image"
+                :src="locationBanner.image.url"
+                alt=""
+                :width="locationBanner.image.width"
+                :height="locationBanner.image.height"
+                decoding="async"
+                class="h-8 w-auto max-w-16 shrink-0 rounded-md object-contain"
+              />
+              <a
+                v-if="locationBanner.link"
+                :href="locationBanner.link.href"
+                :target="locationBanner.link.newTab ? '_blank' : undefined"
+                :rel="locationBanner.link.newTab ? 'noopener' : undefined"
+                class="inline-flex min-h-11 min-w-0 items-center gap-1.5 rounded-md break-words underline decoration-primary decoration-2 underline-offset-4 transition-colors duration-200 hover:decoration-foreground"
+              >
+                {{ locationBanner.text }}
+                <svg
+                  class="size-4 shrink-0"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5 12h14M13 6l6 6-6 6" />
+                </svg>
+              </a>
+              <p v-else class="min-w-0 py-2 break-words">{{ locationBanner.text }}</p>
+            </div>
+            <div
+              aria-hidden="true"
+              class="h-0.5 bg-[linear-gradient(90deg,var(--logo-blue),var(--logo-purple),var(--logo-pink),var(--logo-yellow))]"
+            />
+          </section>
           <div class="mt-1 flex flex-wrap items-center justify-between gap-x-4">
             <address class="py-1 text-sm not-italic text-muted-foreground">
               {{ address(location) }}

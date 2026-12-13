@@ -145,3 +145,39 @@ export async function postForm(kind: FormKind, body: FormBody): Promise<{ status
   }
   return { status: res.status, errors };
 }
+
+// §5.17 B12 (R-F16): product wishes, verbatim. Browser only, like the forms (SSR reads the list
+// through getJson above).
+export interface ProductWish { key: string; name: string }   // published wishes only, alphabetical (de), no counts
+
+export interface ProductWishBody { name: string; website: string; token: string }   // name ≤ 100, required; website = honeypot ""; token from GET /api/forms/token
+
+export const fetchProductWishes = (signal?: AbortSignal) =>
+  getJson<ProductWish[]>("/api/product-wishes", signal);
+
+// POST /api/product-wishes: 204 (created unpublished) · 400 ValidationProblem { errors: { name: ["required" | "tooLong"] } }
+// (or without errors: bad token / honeypot) · 429. A network failure throws.
+export async function postProductWish(body: ProductWishBody): Promise<{ status: number; errors: Record<string, string[]> | null }> {
+  const res = await fetch("/api/product-wishes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(body),
+  });
+  let errors: Record<string, string[]> | null = null;
+  if (res.status === 400) {
+    const problem = (await res.json().catch(() => null)) as { errors?: unknown } | null;
+    if (problem?.errors && typeof problem.errors === "object" && Object.keys(problem.errors).length)
+      errors = problem.errors as Record<string, string[]>;
+  }
+  return { status: res.status, errors };
+}
+
+// POST /api/product-wishes/{key}/vote: 204 · 409 this device already voted (HttpOnly cookie smk_vote) ·
+// 404 unknown or unpublished wish · 429. A network failure throws.
+export async function voteProductWish(key: string): Promise<number> {
+  const res = await fetch(`/api/product-wishes/${encodeURIComponent(key)}/vote`, {
+    method: "POST",
+    headers: { Accept: "application/json" },
+  });
+  return res.status;
+}

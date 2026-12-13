@@ -195,6 +195,13 @@ export const strings = {
   'section.locations.kicker': 'Entdecke unsere Automaten-Standorte',
   'section.locations.lead':
     'Such dir einen Automaten in deiner Nähe aus und schau, ob deine Lieblingssachen verfügbar sind!',
+  // §5.17 B12 (R-F16): the product-wish section at the end of the home page. Errors reuse form.error.*.
+  'wish.title': 'Was fehlt dir im Automaten?',
+  'wish.label': 'Dein Vorschlag',
+  'wish.submit': 'Vorschlagen',
+  'wish.success': 'Danke! Wir schauen uns deinen Vorschlag an.',
+  'wish.vote': 'Will ich auch',
+  'wish.voted': 'Gemerkt',
   // §6 Preview (R-F5): the fixed badge while unpublished content is shown, and its exit link.
   'preview.badge': 'Vorschau: Du siehst unveröffentlichte Inhalte.',
   'preview.exit': 'Vorschau beenden',

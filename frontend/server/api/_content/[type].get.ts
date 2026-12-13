@@ -1,5 +1,5 @@
 // Page texts for the Vue app (docs/PLAN.md §4.3 "Rebuild", §5.1, §5.3, §5.4): /api/_content/{home|
-// settings|impressum|datenschutz|banner|jobs}; form and editor pages have their own route (page/[slug], §5.10).
+// settings|impressum|datenschutz|banner|jobs|categories}; form and editor pages have their own route (page/[slug], §5.10).
 // Under /api/_content/ so it never collides with a §5 route; the proxy (server/middleware/proxy.ts)
 // leaves this prefix alone. The Delivery API key never leaves the
 // server: the browser only ever sees the mapped texts.
@@ -17,6 +17,7 @@ const readers = {
   datenschutz: (e: H3Event) => getLegal(e, 'datenschutz'),
   banner: (e: H3Event) => getBanner(e),
   jobs: (e: H3Event) => getJobs(e),
+  categories: (e: H3Event) => getCategories(e), // §5.17 L5: allowWish / inMetadata
 } as const
 
 export default defineEventHandler(async (event: H3Event) => {

@@ -7,6 +7,7 @@ import { useReducedMotion } from 'motion-v'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { fetchLocations, type Location } from '~/utils/api'
 import { useRotation } from '~/utils/rotation'
+import { structuredData } from '~/utils/structured'
 import { strings as S } from '~/utils/strings'
 import type { HomeSection, LocationsSection } from '#shared/types/content'
 
@@ -28,6 +29,11 @@ const sections = computed<HomeSection[]>(() => {
   const list = home.value?.sections ?? []
   return list.some((s) => s.type === 'homeLocationsSection') ? list : [...list, LOCATIONS_FALLBACK]
 })
+// §5.17 B12 / L5 (R-F16): the product-wish section closes the page while any category allows
+// wishes; then the last editor section keeps its rule like the others. A failed read: no section.
+const { data: categories } = await useContent('categories')
+const wishesOn = computed(() => (categories.value ?? []).some((c) => c.allowWish))
+const lastIndex = computed(() => sections.value.length - (wishesOn.value ? 0 : 1))
 const sliderSection = computed(() => sections.value.find((s) => s.type === 'homeSliderSection'))
 // §5.6: the hero logo is the page's <h1>; with the hero off or missing a visually hidden <h1> takes
 // its place (home metaTitle, else the §6 html title), so there is always exactly one.
@@ -80,6 +86,28 @@ const locations = computed<Location[]>(() => locationData.value ?? [])
 const status = computed<'loading' | 'ready' | 'error'>(() =>
   fetchStatus.value === 'error' ? 'error' : fetchStatus.value === 'success' ? 'ready' : 'loading',
 )
+// §5.17 L5 (R-F16): one server-rendered JSON-LD block (structured.ts). Not executed by the browser,
+// so the CSP's script-src does not apply to it. Absent while the locations failed to load.
+const { data: settings } = await useContent('settings')
+const origin = useRequestURL().origin
+useHead({
+  script: computed(() =>
+    locations.value.length
+      ? [
+          {
+            key: 'ld-json',
+            type: 'application/ld+json',
+            innerHTML: structuredData(
+              origin,
+              locations.value,
+              (categories.value ?? []).filter((c) => c.inMetadata).map((c) => c.name),
+              settings.value?.instagramUrl ?? '',
+            ),
+          },
+        ]
+      : [],
+  ),
+})
 const selectedId = ref<number | null>(null) // location id
 const selected = computed(() => locations.value.find((l) => l.id === selectedId.value) ?? null)
 
@@ -268,7 +296,7 @@ function jumpToMap() {
       <section
         v-else-if="s.type === 'homeSliderSection'"
         class="mx-auto max-w-[82rem] overflow-x-clip px-4 pt-[clamp(4rem,6.7vw,6rem)] sm:px-6"
-        :class="{ 'pb-16': si === sections.length - 1 }"
+        :class="{ 'pb-16': si === lastIndex }"
       >
         <Reveal v-if="SLIDER_WORDS.length" class="relative">
           <!-- Purple specks as in the draft (colour and positions sampled from it, % of this block),
@@ -396,7 +424,7 @@ function jumpToMap() {
             </a>
           </div>
         </Reveal>
-        <hr v-if="si < sections.length - 1" class="section-rule" />
+        <hr v-if="si < lastIndex" class="section-rule" />
       </section>
 
       <!-- USP band (item 4): usp.title, usp.lead, three boxes with a Pink fine-line icon and a label. -->
@@ -404,7 +432,7 @@ function jumpToMap() {
         v-else-if="s.type === 'homeUspSection'"
         aria-labelledby="usp-title"
         class="mx-auto max-w-[82rem] px-4 pt-[clamp(4.5rem,7.8vw,7rem)] text-center sm:px-6"
-        :class="{ 'pb-16': si === sections.length - 1 }"
+        :class="{ 'pb-16': si === lastIndex }"
       >
         <Reveal>
           <h2 id="usp-title" class="heading text-[clamp(3rem,7vw,6.75rem)] leading-none text-balance">
@@ -431,7 +459,7 @@ function jumpToMap() {
             </li>
           </ul>
         </Reveal>
-        <hr v-if="si < sections.length - 1" class="section-rule" />
+        <hr v-if="si < lastIndex" class="section-rule" />
       </section>
 
       <!-- What's inside? (item 5, F37): teaser + the five machine types, one carousel. -->
@@ -440,7 +468,7 @@ function jumpToMap() {
         :title="s.insideTitle"
         :lead="s.insideLead"
         :slides="s.machineSlides"
-        :rule="si < sections.length - 1"
+        :rule="si < lastIndex"
       />
 
       <!-- The store finder: always in the list (see `sections`). The hero CTA and the header link
@@ -566,12 +594,13 @@ function jumpToMap() {
       <!-- Store finder not last (an editor moved it up): the other sections' rule at their width,
            its section's bottom padding as the gap above. -->
       <div
-        v-if="s.type === 'homeLocationsSection' && si < sections.length - 1"
+        v-if="s.type === 'homeLocationsSection' && si < lastIndex"
         class="mx-auto max-w-[82rem] px-4 sm:px-6"
       >
         <hr class="section-rule mt-0!" />
       </div>
     </template>
+    <ProductWishes v-if="wishesOn" />
   </div>
 </template>
 
