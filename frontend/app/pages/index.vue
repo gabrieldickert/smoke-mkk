@@ -4,7 +4,7 @@
 // section heads and the location list are in the server HTML (Pflichtenheft ST2: the list is the
 // text alternative to the map). Map, geolocation and the rotations start in the browser.
 import { useReducedMotion } from 'motion-v'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { fetchLocations, type Location } from '~/utils/api'
 import { useRotation } from '~/utils/rotation'
 import { strings as S } from '~/utils/strings'
@@ -106,7 +106,17 @@ const mapWrap = ref<HTMLElement | null>(null)
 const setMapSection = (el: unknown) => (mapSection.value = el as HTMLElement | null)
 const setMapWrap = (el: unknown) => (mapWrap.value = el as HTMLElement | null)
 
+const route = useRoute()
+
 onMounted(() => {
+  // B9 (§5.13): a shared `?location=<slug>` opens that location (InventoryPanel restores machine and
+  // chips) and brings the store finder into view; an unknown slug is ignored. In the browser only,
+  // so the server HTML stays the list (ST2) and hydration matches.
+  const shared = locations.value.find((l) => l.slug === route.query.location)
+  if (shared) {
+    selectedId.value = shared.id
+    nextTick(() => mapSection.value?.scrollIntoView({ block: 'start' }))
+  }
   // Never prompt on load: only a permission the visitor granted earlier is used, and then only to
   // mark and sort (no selection, no scrolling). A site blocked earlier shows geo.blocked at once.
   // The same PermissionStatus reports a later re-allow (F27, onPermissionChange).

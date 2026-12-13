@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { AnimatePresence, motion, useReducedMotion } from 'motion-v'
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   fetchInventory,
   fetchSearch,
@@ -47,14 +47,24 @@ const CATEGORY_LABEL: Record<Category, string> = {
 // (the category hides availability) counts as not sold out.
 const soldOut = (i: { availability: Availability | null }) => Number(i.availability === 'SoldOut')
 
-// Case- and accent-insensitive key for both searches (place list, F10; detail filter, F32):
-// "schluchtern" finds Schlüchtern.
-const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim()
+// Case- and accent-insensitive key for both searches (place list, F10; detail filter, F32), the
+// backend's search fold (§5.13 B10): lower-case, ä→ae, ö→oe, ü→ue, ß→ss, then the remaining marks
+// stripped, so "kaese" finds Käse. NFC first, so a decomposed "ä" is folded the same way.
+const UMLAUT: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss' }
+const strip = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '')
+const fold = (s: string) =>
+  strip(s.normalize('NFC').toLowerCase().replace(/[äöüß]/g, (c) => UMLAUT[c]!)).trim()
+// Haystack test: the folded query in the B10 fold of the text, or in its plain mark-stripped form,
+// so the F10 promise "schluchtern finds Schlüchtern" keeps working next to "schluechtern".
+const has = (text: string, q: string) =>
+  fold(text).includes(q) || strip(text.normalize('NFC').toLowerCase()).includes(q)
 
 const reduceMotion = useReducedMotion()
 const state = ref<'idle' | 'loading' | 'error' | 'ready'>('idle')
 const inventory = ref<Inventory | null>(null)
 let controller: AbortController | null = null
+const REFRESH_MS = 60_000 // B4, schedule() below
+let refreshTimer: ReturnType<typeof setInterval> | undefined
 
 // Product search hits (§4.3 F31, §5.2 B10): machine id → matching products with traffic light and
 // price (sold out included), from the last completed `GET /api/search`; empty while the query is
@@ -74,12 +84,29 @@ const sitePhotoFailed = ref(false)
 // The picked machine (§4.3 F15): a new location preselects its first machine (API order, by label);
 // with product hits (F31) the first of its machines with an in-stock hit, else with any hit.
 const machineId = ref<number | null>(null)
+
+// B9 (§5.13): a shared URL `?location=<slug>&machine=<id>&category=Drink,Snack`. pages/index.vue
+// restores the location; the machine and chips wait here for it, are used once and ignored when
+// they do not belong to it (unknown values ignored).
+const route = useRoute()
+const router = useRouter()
+const queryText = (v: unknown) => (typeof v === 'string' ? v : '')
+const sharedSlug = queryText(route.query.location)
+let pendingMachine: number | null = Number(queryText(route.query.machine)) || null
+let pendingChips: string[] | null = queryText(route.query.category).split(',').filter(Boolean)
+if (!pendingChips.length || !sharedSlug) pendingChips = null
+
 watch(
   () => props.location?.id,
   () => {
     const machines = props.location?.machines ?? []
+    const restoring = !!props.location && props.location.slug === sharedSlug
+    const shared = restoring ? machines.find((m) => m.id === pendingMachine) : undefined
+    if (props.location) pendingMachine = null
+    if (props.location && !restoring) pendingChips = null
     machineId.value =
-      (machines.find((m) => hasInStockHit(m.id)) ??
+      (shared ??
+        machines.find((m) => hasInStockHit(m.id)) ??
         machines.find((m) => hitMachines.value.has(m.id)) ??
         machines[0])?.id ?? null
     sitePhotoFailed.value = false
@@ -183,21 +210,63 @@ watch(
     chips.value = []
     if (id == null) {
       state.value = 'idle'
+      schedule()
       return
     }
     state.value = 'loading'
     const c = (controller = new AbortController())
     try {
-      inventory.value = await fetchInventory(id, c.signal)
+      const inv = await fetchInventory(id, c.signal)
+      inventory.value = inv
       state.value = 'ready'
+      // B9 restore: the shared chips that this machine has; the rest is ignored.
+      if (pendingChips) {
+        const known = new Set(categories.value.map((x) => x.key as string))
+        chips.value = pendingChips.filter((k) => known.has(k)) as Category[]
+      }
     } catch {
       if (!c.signal.aborted) state.value = 'error'
     }
+    if (!c.signal.aborted) pendingChips = null
+    schedule()
   },
   { immediate: true },
 )
 
+// B4 (§5.13): while a machine is open and the tab is visible, its stock is reloaded every 60 s in
+// place: no skeleton, filter, chips and scroll position stay, rows keep their keys (no re-fade).
+// A hidden tab stops the timer; coming back reloads at once and restarts it. A failed reload keeps
+// the list on screen (its Stand line says how old it is); after a load error it retries silently.
+function schedule() {
+  clearInterval(refreshTimer)
+  if (import.meta.client && machineId.value != null && document.visibilityState === 'visible')
+    refreshTimer = setInterval(refresh, REFRESH_MS)
+}
+async function refresh() {
+  const id = machineId.value
+  if (id == null || state.value === 'loading') return
+  controller?.abort()
+  const c = (controller = new AbortController())
+  try {
+    const inv = await fetchInventory(id, c.signal)
+    if (machineId.value !== id) return
+    inventory.value = inv
+    state.value = 'ready'
+  } catch {
+    /* kept: the last list (or the error text) stays until the next reload */
+  }
+}
+function onVisibility() {
+  if (document.visibilityState === 'visible') {
+    refresh()
+    schedule()
+  } else clearInterval(refreshTimer)
+}
+onMounted(() => document.addEventListener('visibilitychange', onVisibility))
+
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibility)
+  clearInterval(refreshTimer)
   controller?.abort()
   clearTimeout(searchTimer)
   clearTimeout(trackTimer)
@@ -213,7 +282,7 @@ const groups = computed(() => {
   const all = inventory.value?.items ?? []
   const items = all.filter(
     (i) =>
-      (!q || fold(i.name).includes(q)) && (!chips.value.length || chips.value.includes(i.category)),
+      (!q || has(i.name, q)) &&(!chips.value.length || chips.value.includes(i.category)),
   )
   return [...new Set(all.map((i) => i.category))]
     .map((category) => ({
@@ -242,15 +311,41 @@ const stale = computed(() => {
   return !!lit.length && lit.every((i) => i.availability === 'Unknown')
 })
 
-// §6 panel.updatedAt, no seconds.
+// §6 panel.updatedAt (§5.13 B4): HH:mm in Europe/Berlin, whatever the visitor's own zone.
+const STAND = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' })
 const updatedAt = computed(() =>
-  inventory.value?.updatedAt
-    ? new Date(inventory.value.updatedAt).toLocaleString('de-DE', {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-      })
-    : null,
+  inventory.value?.updatedAt ? STAND.format(new Date(inventory.value.updatedAt)) : null,
 )
+
+// B9 (§5.13): the open location, machine and chips mirrored into the query with router.replace
+// (no history entry per click; router.options.ts keeps the scroll position for query-only
+// changes). Not immediate: pages/index.vue restores the location from the URL first. While the
+// shared chips wait for their inventory, the URL keeps them.
+watch(
+  [() => props.location?.slug, machineId, chips],
+  ([slug, id, picked]) => {
+    const category = slug ? (pendingChips ?? picked).join(',') : ''
+    const query = {
+      ...route.query,
+      location: slug || undefined,
+      machine: slug && id != null ? String(id) : undefined,
+      category: category || undefined,
+    }
+    const same = (['location', 'machine', 'category'] as const).every(
+      (k) => (route.query[k] ?? undefined) === query[k],
+    )
+    if (!same) router.replace({ query, hash: route.hash })
+  },
+)
+
+// B10 (§5.13, §6 panel.searchAll): the filter's no-results action. Closes the detail and runs the
+// list's product search (F31) with the filter text; focus lands in that search field.
+const searchAllText = computed(() => filter.value.trim())
+function searchAll() {
+  query.value = searchAllText.value
+  focusSearchNext = true
+  emit('select', null)
+}
 
 // Search (docs/PLAN.md §4.3 F10): postal-code prefix, or substring of display name, city or street;
 // case- and accent-insensitive, so "schluchtern" finds Schlüchtern. Filters the list only, never
@@ -258,7 +353,7 @@ const updatedAt = computed(() =>
 const query = ref('')
 const placeMatch = (l: Location, q: string) =>
   fold(l.postalCode).startsWith(q) ||
-  [placeName(l), l.city, l.street].some((field) => fold(field).includes(q))
+  [placeName(l), l.city, l.street].some((field) => has(field, q))
 
 // Product search (§4.3 F31): from 2 folded characters on, `GET /api/search?q=` debounced 250 ms,
 // the previous request aborted (ui-ux-pro-max "Autocomplete": results while typing, one request
@@ -792,9 +887,34 @@ const detailBox =
                   </p>
                   <!-- §6 panel.search.noResults replaces the groups while the filter has no match
                        (ui-ux-pro-max "Empty States": a message, never a blank box). -->
-                  <p v-else-if="!groups.length" class="pt-2 text-muted-foreground">
-                    {{ S['panel.search.noResults'] }}
-                  </p>
+                  <div v-else-if="!groups.length" class="pt-2">
+                    <p class="text-muted-foreground">{{ S['panel.search.noResults'] }}</p>
+                    <!-- B10 (§5.13): the way out of the dead end (ui-ux-pro-max "No Results": offer
+                         the next search, not just a message). From 2 folded characters, the product
+                         search's own minimum. Outlined secondary pill like the route link's colour
+                         (secondary on the page background 5.0:1), ≥ 44 px, wraps for long text. -->
+                    <button
+                      v-if="fold(filter).length >= 2"
+                      type="button"
+                      class="mt-3 inline-flex min-h-11 max-w-full cursor-pointer items-center gap-2 rounded-full border-2 border-secondary px-4 py-2 text-left font-extrabold break-words text-secondary transition-colors duration-200 hover:bg-secondary/10 hover:text-foreground"
+                      @click="searchAll"
+                    >
+                      <svg
+                        class="size-4 shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.5"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="11" cy="11" r="7" />
+                        <path d="m20 20-3.5-3.5" />
+                      </svg>
+                      <span class="min-w-0">{{ fill(S['panel.searchAll'], { q: searchAllText }) }}</span>
+                    </button>
+                  </div>
                   <section v-for="group in groups" :key="group.category" class="mb-5 last:mb-0">
                     <!-- Sticky inside the detail scroll box, so five groups stay orientable (ui-ux-pro-max).
                          F17: it must hide everything scrolling under it. The box has no top padding

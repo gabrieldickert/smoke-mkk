@@ -85,7 +85,7 @@ async function submit() {
       const email = (props.model.email ?? '').trim()
       sent.value = { email }
       // L4: one event, the form kind only, never a field value; a no-op without consent.
-      track('form_submit', { form_kind: props.kind })
+      track('form_submitted', { form: props.kind })
       await nextTick()
       successHeading.value?.focus()
       return

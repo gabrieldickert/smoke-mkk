@@ -45,6 +45,7 @@ export const strings = {
   'panel.search.label': 'Produkt in diesem Automaten',
   'panel.search.placeholder': 'z. B. Red Bull',
   'panel.search.noResults': 'Nichts gefunden. Probier einen anderen Begriff.',
+  'panel.searchAll': '„{q}“ in allen Automaten suchen', // R-F13 B10: the filter's no-results action
   'panel.chips.label': 'Kategorie', // R2: group label of the category chips (B9)
   'panel.chips.all': 'Alle',
   'location.machineCount': '{n} Automaten',

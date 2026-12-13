@@ -4,7 +4,11 @@
 import type { RouterConfig } from '@nuxt/schema'
 
 export default {
-  async scrollBehavior(to, _from, savedPosition) {
+  async scrollBehavior(to, from, savedPosition) {
+    // §5.13 B9: the store finder mirrors its state into the query (router.replace); such a
+    // query-only change on the same page keeps the scroll position. from.matched is empty on the
+    // first navigation, which still scrolls as below.
+    if (from.matched.length && to.path === from.path && to.hash === from.hash) return false
     // The page fade (nuxt.config pageTransition, mode out-in) keeps the old page in the DOM while it
     // fades out. Scrolling before it is gone clamps to the old page's height (back would land at
     // the top) and jumps the page that is fading out, so wait until no .fade-leave-active is left.
