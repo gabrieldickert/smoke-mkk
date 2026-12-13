@@ -80,6 +80,7 @@ const dropStagger = (n: number) => (n > 1 ? Math.min(DROP_STAGGER_MAX_MS, DROP_S
 type Phase = 'wait' | 'drop' | 'done'
 let phase: Phase = droppedThisLoad ? 'done' : 'wait'
 let observer: IntersectionObserver | null = null
+let resizer: ResizeObserver | null = null
 let doneTimer: number | undefined
 let visible = false // map has been on screen; locations arriving later drop in at once
 
@@ -320,6 +321,22 @@ onMounted(async () => {
   fitAll(false)
   render()
   placeYou()
+  // §5.17 ST2 (R-F16): below md the map card starts `hidden` behind the list tab, so Leaflet first
+  // measures 0 × 0. When the card gets a size again: re-measure and re-apply the view (the
+  // selected location, else all), so the pins sit where they belong.
+  let wasEmpty = el.value.clientWidth === 0
+  resizer = new ResizeObserver(([entry]) => {
+    const empty = !entry || entry.contentRect.width === 0
+    if (wasEmpty && !empty && map) {
+      map.invalidateSize()
+      const target = props.locations.find((l) => l.id === props.selectedId)
+      if (target) map.setView([target.lat, target.lng], selectZoom(target), { animate: false })
+      else fitAll(false)
+      render()
+    }
+    wasEmpty = empty
+  })
+  resizer.observe(el.value)
   if (phase === 'wait') {
     observer = new IntersectionObserver(
       (entries) => {
@@ -339,6 +356,7 @@ let gone = false // unmounted before the tick above
 onUnmounted(() => {
   gone = true
   observer?.disconnect()
+  resizer?.disconnect()
   window.clearTimeout(doneTimer)
   map?.remove()
   map = null

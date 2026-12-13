@@ -83,6 +83,8 @@ export const strings = {
   'map.cluster': '{n} Standorte',
   'map.clusterCount': '{n}x',
   'map.skip': 'Karte überspringen',
+  'finder.tab.map': 'Karte', // §5.17 ST2/NF1 (R-F16): the mobile Karte | Liste switch
+  'finder.tab.list': 'Liste',
   'age.title': 'Bist du 18 oder älter?',
   'age.body': "Hier geht's auch um Vapes und Tabak. Die gibt's erst ab 18.",
   'age.yes': 'Ja, ich bin 18+',
@@ -163,6 +165,9 @@ export const strings = {
   // {Datenschutzerklärung} marks the link text (to /datenschutz).
   'form.privacy':
     'Wir nutzen deine Angaben nur, um deine Anfrage zu bearbeiten. Die Nachricht geht per E-Mail an uns und wird gelöscht, sobald sie erledigt ist und keine Aufbewahrungspflicht mehr besteht. Mehr in der {Datenschutzerklärung}.',
+  // §5.17 K10 (R-F16): the deletion period, appended to the privacy line (application vs. the rest).
+  'form.retention.application': 'Wir löschen deine Bewerbung spätestens 6 Monate nach Abschluss des Verfahrens.',
+  'form.retention.default': 'Wir löschen deine Anfrage spätestens 12 Monate nach dem letzten Kontakt.',
   'form.wholesale.notice': 'Unverbindliche Anfrage – kein Kaufvertrag, keine Zahlung.',
   'form.application.notice':
     'Unterlagen wie einen Lebenslauf kannst du uns später per E-Mail schicken, wenn wir danach fragen.',

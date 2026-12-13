@@ -26,21 +26,44 @@ export interface CustomCode {
 let CUSTOM: CustomCode | null = null
 const active = () => GA_ID !== null || CUSTOM !== null
 
-// ponytail: the decision lives in localStorage["consent"] instead of the Pflichtenheft's
-// `smk_consent` cookie, same 12-month lifetime; a server that needs to read it means a cookie.
-const KEY = 'consent'
-const MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000
+// §5.17 L3 (R-F16): the decision is the first-party cookie `smk_consent` = granted | denied,
+// Max-Age 12 months (the browser expires it), Path=/, SameSite=Lax, Secure on https.
+const COOKIE = 'smk_consent'
+const MAX_AGE_S = 365 * 24 * 60 * 60
+const LEGACY_KEY = 'consent' // before R-F16: localStorage { analytics, at }
 
-// true / false = the visitor's choice; null = none (or expired, malformed, storage blocked, nothing to ask for).
-export function consent(): boolean | null {
-  if (!active()) return null
-  try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? 'null')
-    const age = Date.now() - Date.parse(v?.at)
-    return typeof v?.analytics === 'boolean' && age >= 0 && age < MAX_AGE_MS ? v.analytics : null
-  } catch {
-    return null
+function readCookie(): boolean | null {
+  for (const pair of document.cookie.split(';')) {
+    const [name, value] = pair.trim().split('=')
+    if (name === COOKIE) return value === 'granted' ? true : value === 'denied' ? false : null
   }
+  return null
+}
+
+function writeCookie(analytics: boolean, maxAge = MAX_AGE_S) {
+  const secure = location.protocol === 'https:' ? '; Secure' : ''
+  document.cookie = `${COOKIE}=${analytics ? 'granted' : 'denied'}; Max-Age=${maxAge}; Path=/; SameSite=Lax${secure}`
+}
+
+// §5.17 L3: a pre-R-F16 localStorage decision moves into the cookie once (keeping the rest of its
+// 12 months, not restarting them), then the key is removed. Expired or malformed: just removed.
+function migrateLegacy() {
+  try {
+    const raw = localStorage.getItem(LEGACY_KEY)
+    if (raw === null) return
+    localStorage.removeItem(LEGACY_KEY)
+    if (readCookie() !== null) return
+    const v = JSON.parse(raw)
+    const left = MAX_AGE_S - Math.floor((Date.now() - Date.parse(v?.at)) / 1000)
+    if (typeof v?.analytics === 'boolean' && left > 0 && left <= MAX_AGE_S) writeCookie(v.analytics, left)
+  } catch {
+    // storage blocked or malformed JSON: nothing to move
+  }
+}
+
+// true / false = the visitor's choice; null = none (or expired, malformed, nothing to ask for).
+export function consent(): boolean | null {
+  return active() ? readCookie() : null
 }
 
 // Banner visibility (ConsentBanner.vue): from the first client paint while there is no valid
@@ -107,6 +130,7 @@ function loadGa(GA_ID: string) {
 export function initAnalytics(id: string | null, custom: CustomCode | null = null) {
   GA_ID = id
   CUSTOM = custom
+  migrateLegacy()
   if (!active()) return
   const c = consent()
   if (c === true) load()
@@ -129,11 +153,7 @@ function deleteGaCookies() {
 export function setConsent(analytics: boolean) {
   if (!active()) return
   const before = consent()
-  try {
-    localStorage.setItem(KEY, JSON.stringify({ analytics, at: new Date().toISOString() }))
-  } catch {
-    // storage blocked: the choice holds for this page only, the banner asks again next visit
-  }
+  writeCookie(analytics) // cookies blocked: the choice holds for this page only, the banner asks again
   bannerOpen.value = false
   if (analytics) return load()
   if (before === true || loaded) {

@@ -162,6 +162,7 @@ const link =
 
       <p class="mt-8 text-sm leading-relaxed text-muted-foreground">
         {{ privacy.before }}<NuxtLink to="/datenschutz" :class="link">{{ privacy.inner }}</NuxtLink>{{ privacy.after }}
+        {{ kind === 'application' ? S['form.retention.application'] : S['form.retention.default'] }}
       </p>
       <p v-if="notice" class="mt-3 text-base font-semibold">{{ notice }}</p>
       <p class="mt-3 text-sm text-muted-foreground">{{ S['form.required'] }}</p>

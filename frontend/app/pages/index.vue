@@ -102,13 +102,25 @@ const nearestId = computed(() => {
   return best
 })
 const mapSection = ref<HTMLElement | null>(null)
-const mapWrap = ref<HTMLElement | null>(null)
 const setMapSection = (el: unknown) => (mapSection.value = el as HTMLElement | null)
-const setMapWrap = (el: unknown) => (mapWrap.value = el as HTMLElement | null)
 
 const route = useRoute()
 
+// §5.17 ST2 / NF1 (R-F16): below md (768 px) a `Karte | Liste` switch shows one of map and list,
+// the list first (it is the text alternative). Both stay in the DOM; the one not shown carries
+// `hidden` (set in the browser once the width is known; the server HTML hides it by class only, so
+// desktop never flashes an empty column). From md up both show and the switch is gone.
+const view = ref<'list' | 'map'>('list')
+const narrow = ref(false)
+let narrowQuery: MediaQueryList | null = null
+const onNarrow = () => (narrow.value = narrowQuery?.matches ?? false)
+const finderTop = ref<HTMLElement | null>(null)
+const setFinderTop = (el: unknown) => (finderTop.value = el as HTMLElement | null)
+
 onMounted(() => {
+  narrowQuery = window.matchMedia('(max-width: 767.98px)')
+  onNarrow()
+  narrowQuery.addEventListener('change', onNarrow)
   // B9 (§5.13): a shared `?location=<slug>` opens that location (InventoryPanel restores machine and
   // chips) and brings the store finder into view; an unknown slug is ignored. In the browser only,
   // so the server HTML stays the list (ST2) and hydration matches.
@@ -134,6 +146,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   unmounted = true
+  narrowQuery?.removeEventListener('change', onNarrow)
   geoPermission?.removeEventListener('change', onPermissionChange)
 })
 
@@ -144,14 +157,15 @@ function scrollToMap() {
   })
 }
 
-// One selection path for marker, panel list and CTA. Below md the panel sits under the map; a
-// selection scrolls the map card under the sticky header (scroll-mt), so the pin just picked
-// and the panel's detail header below it are on screen together (F24).
+// One selection path for marker, panel list and CTA. Below md (§5.17 ST2) the detail lives in the
+// list view: a selection from the list keeps it, a marker tap on the map view switches to it (the
+// map view has no detail); then the switch scrolls under the sticky header (scroll-mt), so the
+// panel's detail header is on screen.
 function select(id: number | null) {
   selectedId.value = id
-  // Tailwind md: map and panel side by side
-  if (id == null || window.matchMedia('(min-width: 768px)').matches) return
-  mapWrap.value?.scrollIntoView({
+  if (id == null || !narrow.value) return
+  view.value = 'list'
+  finderTop.value?.scrollIntoView({
     behavior: reduceMotion.value ? 'auto' : 'smooth',
     block: 'start',
   })
@@ -195,7 +209,9 @@ function onPermissionChange() {
 
 // Bypass for the map's pins (F24, WCAG 2.4.1): lands in the panel's search field, or on
 // "Alle Automaten" while a location is shown.
-function skipMap() {
+async function skipMap() {
+  view.value = 'list'
+  await nextTick()
   ;(document.getElementById('machine-search') ?? document.getElementById('panel-back'))?.focus()
 }
 
@@ -473,10 +489,41 @@ function jumpToMap() {
              the map hidden when the section was reached. grid-cols-1 = minmax(0, 1fr): without a
              template the implicit column sized to the panel's min-content and overflowed at 320 px. -->
         <Reveal amount="some" class="mt-8 grid grid-cols-1 gap-6 md:grid-cols-5">
+          <!-- §5.17 ST2 / NF1 (R-F16): the Karte | Liste switch below md, two native toggle buttons
+               (aria-pressed, both in the tab order) grouped under the section heading. Same language
+               as the category chips (ui-ux-pro-max "Touch Target Size" ≥ 44 px, "Touch Spacing" 8 px
+               gap, "Focus States" via the base Pink ring): pressed = Pink border + faint Pink wash,
+               Off White Bold text on both (≥ 12:1), so the state is not hue alone. -->
+          <div
+            :ref="setFinderTop"
+            role="group"
+            aria-labelledby="standorte-heading"
+            class="grid scroll-mt-[calc(var(--header-h)_+_1rem)] grid-cols-2 gap-2 rounded-full border-2 border-foreground/40 p-1 md:hidden"
+          >
+            <button
+              v-for="t in (['map', 'list'] as const)"
+              :key="t"
+              type="button"
+              :aria-pressed="view === t"
+              :aria-controls="t === 'map' ? 'finder-map' : 'finder-list'"
+              :class="[
+                'min-h-11 cursor-pointer rounded-full border-2 px-4 text-base font-bold text-foreground transition-colors duration-200',
+                view === t ? 'border-primary bg-primary/15' : 'border-transparent hover:border-foreground/40',
+              ]"
+              @click="view = t"
+            >
+              {{ t === 'map' ? S['finder.tab.map'] : S['finder.tab.list'] }}
+            </button>
+          </div>
           <!-- Skip link first in DOM order, visible on focus at the map card's top-right (the zoom
                control owns the top-left); z-10 in this relative box stacks it above the isolated map
                wrapper and its Leaflet panes. Same look as the page's skip link. -->
-          <div class="relative md:col-span-3">
+          <div
+            id="finder-map"
+            :hidden="narrow && view !== 'map'"
+            class="relative md:col-span-3"
+            :class="{ 'max-md:hidden': view !== 'map' }"
+          >
             <a
               href="#machine-search"
               class="sr-only rounded-full bg-primary text-[1.1875rem] font-extrabold text-primary-foreground focus:not-sr-only focus:absolute focus:top-5 focus:right-5 focus:z-10 focus:px-5 focus:py-2.5"
@@ -484,8 +531,7 @@ function jumpToMap() {
               >{{ S['map.skip'] }}</a
             >
             <div
-              :ref="setMapWrap"
-              class="relative isolate h-80 scroll-mt-[calc(var(--header-h)_+_1rem)] overflow-hidden rounded-card border border-edge sm:h-96 md:h-[clamp(30rem,calc(100svh_-_var(--header-h)_-_2rem),52rem)]"
+              class="relative isolate h-80 overflow-hidden rounded-card border border-edge sm:h-96 md:h-[clamp(30rem,calc(100svh_-_var(--header-h)_-_2rem),52rem)]"
             >
               <!-- MachineMap.client.vue: Leaflet only in the browser; this card has its final size
                    from the server render on, so the map mounting into it shifts nothing. -->
@@ -498,7 +544,12 @@ function jumpToMap() {
               />
             </div>
           </div>
-          <div class="md:col-span-2 md:h-[clamp(30rem,calc(100svh_-_var(--header-h)_-_2rem),52rem)]">
+          <div
+            id="finder-list"
+            :hidden="narrow && view !== 'list'"
+            class="md:col-span-2 md:h-[clamp(30rem,calc(100svh_-_var(--header-h)_-_2rem),52rem)]"
+            :class="{ 'max-md:hidden': view !== 'list' }"
+          >
             <InventoryPanel
               :locations="locations"
               :status="status"
