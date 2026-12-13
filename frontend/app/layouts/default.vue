@@ -6,7 +6,7 @@ import { onClickOutside } from '@vueuse/core'
 import { useReducedMotion } from 'motion-v'
 import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { gaId, initAnalytics, openConsent } from '~/utils/analytics'
+import { type CustomCode, gaId, initAnalytics, openConsent } from '~/utils/analytics'
 import { strings as S } from '~/utils/strings'
 
 const route = useRoute()
@@ -23,6 +23,14 @@ const instagram = computed(() => settings.value?.instagramUrl || null)
 const email = computed(() => settings.value?.contactEmail || null)
 // §5.5: no analytics while previewing — GA counts as unset (no banner, no gtag, track() no-ops).
 const GA_ID = computed(() => (previewActive.value ? null : gaId(settings.value?.gaMeasurementId)))
+// §5.11 (R-F12): the editor's code, behind the same consent and likewise off while previewing.
+// Either GA or custom code makes the banner and the footer's Cookie-Einstellungen appear.
+const custom = computed<CustomCode | null>(() =>
+  !previewActive.value && settings.value?.customScript
+    ? { vars: settings.value.scriptVars ?? {}, script: settings.value.customScript }
+    : null,
+)
+const consentAsked = computed(() => GA_ID.value !== null || custom.value !== null)
 // §5.10 (R-F8): the editor's header/footer links (settings, Multi URL Picker), in editor order.
 const headerLinks = computed(() => settings.value?.headerLinks ?? [])
 const footerLinks = computed(() => settings.value?.footerLinks ?? [])
@@ -52,7 +60,7 @@ const bannerHeight = ref(0)
 onMounted(() => {
   motionOk.value = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
   if (!motionOk.value) smoke.value = false
-  initAnalytics(GA_ID.value)
+  initAnalytics(GA_ID.value, custom.value)
 })
 
 // §5.10 small-screen menu (native <details>): closes on navigation, on Escape (focus back on its
@@ -324,8 +332,8 @@ function toTop(e: MouseEvent) {
             </a>
             <NuxtLink to="/datenschutz" class="footer-link">{{ S['footer.privacy'] }}</NuxtLink>
             <NuxtLink to="/impressum" class="footer-link">{{ S['footer.imprint'] }}</NuxtLink>
-            <!-- §6 footer.consent (F44, only when GA is configured): reopens the consent banner. -->
-            <button v-if="GA_ID" type="button" class="footer-link cursor-pointer" @click="openConsent">
+            <!-- §6 footer.consent (F44, only when GA or custom code is configured): reopens the consent banner. -->
+            <button v-if="consentAsked" type="button" class="footer-link cursor-pointer" @click="openConsent">
               {{ S['footer.consent'] }}
             </button>
             <!-- §5.10 (R-F8): the editor's footerLinks after the fixed legal links, same row, wraps
@@ -371,7 +379,7 @@ function toTop(e: MouseEvent) {
     <ScrollSmoke v-if="motionOk" />
     <SmokeIntro v-if="smoke" :hold="!gateClosed" @done="smoke = false" />
     <AgeGate :enabled="ageGate" @closed="gateClosed = true" />
-    <ConsentBanner v-if="GA_ID" @height="bannerHeight = $event" />
+    <ConsentBanner v-if="consentAsked" :ga="GA_ID !== null" :custom="custom !== null" @height="bannerHeight = $event" />
   </div>
 </template>
 

@@ -1,7 +1,7 @@
-// Google Analytics 4 behind a consent banner (docs/PLAN.md §4.3 F44). Off unless the `settings`
-// node's gaMeasurementId is a GA4 id (§4.3 "Rebuild"; was the build-time VITE_GA_MEASUREMENT_ID):
-// otherwise nothing here touches Google, the consent banner and the footer link stay hidden, and
-// every export is a no-op. Browser-only state: `initAnalytics` runs from the layout's onMounted, so
+// Google Analytics 4 and the editor's own code (§5.11, R-F12) behind one consent banner (docs/PLAN.md
+// §4.3 F44). Off unless the `settings` node has a GA4 id in gaMeasurementId (§4.3 "Rebuild") or a
+// customScript: otherwise nothing here runs, the consent banner and the footer link stay hidden,
+// and every export is a no-op. Either one alone is enough to ask. Browser-only state: `initAnalytics` runs from the layout's onMounted, so
 // the module-level values below are never set during SSR (no state shared between requests).
 import { ref } from 'vue'
 
@@ -9,6 +9,7 @@ declare global {
   interface Window {
     dataLayer?: unknown[]
     gtag?: (...args: unknown[]) => void
+    SMOKE?: { vars: Record<string, string> }
   }
 }
 
@@ -17,15 +18,22 @@ export const gaId = (raw: string | null | undefined) =>
   typeof raw === 'string' && /^G-[A-Z0-9]+$/.test(raw) ? raw : null
 
 let GA_ID: string | null = null
+// §5.11: the editor's code, injected after consent. null = none.
+export interface CustomCode {
+  vars: Record<string, string>
+  script: string
+}
+let CUSTOM: CustomCode | null = null
+const active = () => GA_ID !== null || CUSTOM !== null
 
 // ponytail: the decision lives in localStorage["consent"] instead of the Pflichtenheft's
 // `smk_consent` cookie, same 12-month lifetime; a server that needs to read it means a cookie.
 const KEY = 'consent'
 const MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000
 
-// true / false = the visitor's choice; null = none (or expired, malformed, storage blocked, GA off).
+// true / false = the visitor's choice; null = none (or expired, malformed, storage blocked, nothing to ask for).
 export function consent(): boolean | null {
-  if (!GA_ID) return null
+  if (!active()) return null
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? 'null')
     const age = Date.now() - Date.parse(v?.at)
@@ -43,10 +51,40 @@ export const bannerOpen = ref(false)
 
 let loaded = false
 
-// Injects gtag.js once and configures it (Google Signals and ad personalisation off, 12-month cookie).
+// After consent, once per full page load: GA (if configured), then the editor's code (§5.11).
 function load() {
-  if (loaded || !GA_ID) return
+  if (loaded) return
   loaded = true
+  if (GA_ID) loadGa(GA_ID)
+  if (CUSTOM) loadCustom(CUSTOM)
+}
+
+// Inline <script> elements appended to <head>; the browser runs each as it is inserted, in order.
+function inline(code: string) {
+  const script = document.createElement('script')
+  script.textContent = code
+  document.head.append(script)
+}
+
+// JSON that is also safe inside a <script> element and as JS source: <, >, & and U+2028/9 escaped.
+const SCRIPT_SAFE: Record<string, string> = {
+  '<': '\\u003c',
+  '>': '\\u003e',
+  '&': '\\u0026',
+  '\u2028': '\\u2028',
+  '\u2029': '\\u2029',
+}
+const scriptJson = (v: unknown) => JSON.stringify(v).replace(/[<>&\u2028\u2029]/g, (c) => SCRIPT_SAFE[c]!)
+
+// §5.11: window.SMOKE first, so the editor's code can read SMOKE.vars.NAME. Its errors stay its own:
+// a throwing inline script does not stop this module.
+function loadCustom({ vars, script }: CustomCode) {
+  inline(`window.SMOKE = { vars: ${scriptJson(vars)} };`)
+  inline(script)
+}
+
+// Injects gtag.js once and configures it (Google Signals and ad personalisation off, 12-month cookie).
+function loadGa(GA_ID: string) {
   const dataLayer = (window.dataLayer ??= [])
   // gtag.js reads `arguments` objects from the dataLayer, not arrays: keep the classic function.
   window.gtag = function () {
@@ -64,11 +102,12 @@ function load() {
   document.head.append(script)
 }
 
-// Called once from the layout's onMounted with the settings node's id: a stored "yes" loads GA on
-// every visit; no decision yet opens the banner.
-export function initAnalytics(id: string | null) {
+// Called once from the layout's onMounted with the settings node's id and custom code: a stored
+// "yes" loads them on every visit; no decision yet opens the banner.
+export function initAnalytics(id: string | null, custom: CustomCode | null = null) {
   GA_ID = id
-  if (!GA_ID) return
+  CUSTOM = custom
+  if (!active()) return
   const c = consent()
   if (c === true) load()
   bannerOpen.value = c === null
@@ -88,7 +127,7 @@ function deleteGaCookies() {
 }
 
 export function setConsent(analytics: boolean) {
-  if (!GA_ID) return
+  if (!active()) return
   const before = consent()
   try {
     localStorage.setItem(KEY, JSON.stringify({ analytics, at: new Date().toISOString() }))
@@ -98,8 +137,9 @@ export function setConsent(analytics: boolean) {
   bannerOpen.value = false
   if (analytics) return load()
   if (before === true || loaded) {
-    // Revoked: stop gtag, drop its cookies and reload, so no Google code stays in memory.
-    ;(window as unknown as Record<string, boolean>)[`ga-disable-${GA_ID}`] = true
+    // Revoked: stop gtag, drop its cookies and reload, so neither Google's nor the editor's code
+    // stays in memory. The editor's code cleans up nothing of its own; its cookies are its business.
+    if (GA_ID) (window as unknown as Record<string, boolean>)[`ga-disable-${GA_ID}`] = true
     deleteGaCookies()
     location.reload()
   }
@@ -108,7 +148,7 @@ export function setConsent(analytics: boolean) {
 // Custom events (§4.3 F44, §6 R4 L4): no free text, no personal data. No-op without consent and
 // gtag. form_submit carries `{ form_kind }` only, sent after a successful post (FormShell.vue).
 export function track(name: 'location_opened' | 'search' | 'form_submit', params: Record<string, string | number>) {
-  if (loaded && consent() === true) window.gtag?.('event', name, params)
+  if (loaded && GA_ID && consent() === true) window.gtag?.('event', name, params)
 }
 
 // The footer's `Cookie-Einstellungen` (§6 footer.consent): show the banner again.

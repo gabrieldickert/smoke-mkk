@@ -65,6 +65,10 @@ export interface SettingsContent {
   ageGateEnabled: boolean
   headerLinks: NavLink[] // pages with showIn Header, tree order, first 3; between Standorte and Kontakt
   footerLinks: NavLink[] // pages with showIn Footer, tree order; after Impressum/Datenschutz
+  // §5.11 (R-F12): public variables (validated NAME -> value, GA_ID added) and the editor's script,
+  // both run only after consent (analytics.ts). "" / {} = nothing to inject.
+  scriptVars: Record<string, string>
+  customScript: string
 }
 
 export interface LegalContent {

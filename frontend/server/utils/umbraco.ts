@@ -121,17 +121,48 @@ function mapNav(children: Item[], flag: 'Header' | 'Footer'): NavLink[] {
   return out
 }
 
-function mapSettings(item: Item | undefined, children: Item[]): SettingsContent {
+// §5.11 (R-F12): the backend validates on save (R-B19); this re-checks with the same rules and drops
+// invalid lines silently, so a value that slipped past (or an older save) never reaches a page or the
+// CSP. One entry per line, trimmed, empty lines skipped. null and "" alike mean none.
+const lines = (v: unknown) => str(v).split('\n').map((l) => l.trim()).filter(Boolean)
+const VAR_NAME = /^[A-Z][A-Z0-9_]{0,39}$/
+const SCRIPT_HOST = /^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$/
+const SCRIPT_MAX = 20000
+
+function scriptVars(raw: unknown, gaMeasurementId: string): Record<string, string> {
+  const vars: Record<string, string> = {}
+  for (const line of lines(raw)) {
+    const at = line.indexOf('=')
+    if (at < 0) continue
+    const name = line.slice(0, at).trim()
+    const value = line.slice(at + 1).trim()
+    if (VAR_NAME.test(name) && value.length <= 200) vars[name] = value
+  }
+  // "GA_ID steht automatisch bereit" — unless the editor set GA_ID themselves.
+  if (!('GA_ID' in vars) && gaMeasurementId && gaMeasurementId.length <= 200) vars.GA_ID = gaMeasurementId
+  return vars
+}
+
+// Server-only extra: the hosts go into the CSP (server/middleware/csp.ts), not to the browser
+// (the content route strips them).
+export type ServerSettings = SettingsContent & { scriptDomains: string[] }
+
+function mapSettings(item: Item | undefined, children: Item[]): ServerSettings {
   const p = item?.properties ?? {}
+  const ga = str(p.gaMeasurementId).trim()
+  const script = str(p.customScript)
   return {
     instagramUrl: str(p.instagramUrl),
     contactEmail: str(p.contactEmail),
     footerClaim: str(p.footerClaim),
-    gaMeasurementId: str(p.gaMeasurementId).trim(),
+    gaMeasurementId: ga,
     // Unknown (no node, no value) counts as on: the 18+ question is the safe default.
     ageGateEnabled: p.ageGateEnabled !== false,
     headerLinks: mapNav(children, 'Header').slice(0, 3),
     footerLinks: mapNav(children, 'Footer'),
+    scriptVars: scriptVars(p.scriptVariables, ga),
+    customScript: script.trim() && script.length <= SCRIPT_MAX ? script : '',
+    scriptDomains: [...new Set(lines(p.scriptDomains).filter((h) => SCRIPT_HOST.test(h)))],
   }
 }
 

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { bannerOpen, consent, setConsent } from '~/utils/analytics'
 import { strings as S } from '~/utils/strings'
 
 // Consent banner (docs/PLAN.md §4.3 F44 "Consent banner on the page, independent of the 18+
-// dialog"): mounted by the layout only when GA is configured (settings.gaMeasurementId). A non-modal region at the bottom, from
+// dialog"): mounted by the layout only when GA (settings.gaMeasurementId) or custom code (§5.11) is configured. A non-modal region at the bottom, from
 // the first paint while there is no valid decision, on every route; it does not wait for the age
 // answer (the 18+ dialog is a native modal in the top layer, so the banner simply sits under its
 // backdrop). Both choices are equal: same pill, same size, side by side from sm, stacked below;
@@ -13,6 +13,13 @@ import { strings as S } from '~/utils/strings'
 // only known in the browser. It reports its height, so the layout pads the page by it and the footer links
 // are never covered (ui-ux-pro-max "Sticky Navigation", "Focus Not Obscured (Minimum)").
 const emit = defineEmits<{ height: [px: number] }>()
+// §6 "Consent copy for custom code": the texts name what actually loads. GA only keeps the
+// original copy; custom code alone uses *.custom; both use title.custom + body.both.
+const props = defineProps<{ ga: boolean; custom: boolean }>()
+const title = computed(() => (props.custom ? S['consent.title.custom'] : S['consent.title']))
+const body = computed(() =>
+  !props.custom ? S['consent.body'] : props.ga ? S['consent.body.both'] : S['consent.body.custom'],
+)
 
 // The stored choice whenever the banner (re)opens; null = none yet or expired.
 const current = ref<boolean | null>(null)
@@ -55,16 +62,19 @@ const textLink =
     <div
       class="mx-auto max-w-3xl px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pt-4 sm:pb-4"
     >
-      <h2 id="consent-title" class="text-lg font-extrabold">{{ S['consent.title'] }}</h2>
+      <h2 id="consent-title" class="text-lg font-extrabold">{{ title }}</h2>
       <p class="mt-1 text-sm leading-relaxed sm:text-base">
-        {{ S['consent.body'] }}
+        {{ body }}
       </p>
       <div class="flex flex-wrap items-start gap-x-5 text-sm">
         <!-- The summary keeps its native marker; py-3 on a 20 px line = a 44 px target. -->
         <details class="min-w-0 flex-1 basis-56">
           <summary :class="[textLink, 'cursor-pointer py-3']">{{ S['consent.details.summary'] }}</summary>
-          <p class="pb-2 leading-relaxed text-muted-foreground">
+          <p v-if="ga" class="pb-2 leading-relaxed text-muted-foreground">
             {{ S['consent.details.ga'] }}
+          </p>
+          <p v-if="custom" class="pb-2 leading-relaxed text-muted-foreground">
+            {{ S['consent.details.custom'] }}
           </p>
         </details>
         <NuxtLink to="/datenschutz" :class="[textLink, 'inline-flex min-h-11 items-center']">{{

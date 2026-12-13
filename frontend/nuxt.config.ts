@@ -31,7 +31,8 @@ export default defineNuxtConfig({
     trustProxy: false,
   },
 
-  // NF4 security headers on every response (R-F2). CSP and HSTS come with Caddy (docs/PLAN.md §10).
+  // NF4 security headers on every response (R-F2). HSTS comes with Caddy (docs/PLAN.md §10); the CSP
+  // is set by server/middleware/csp.ts (§5.11, production only).
   routeRules: {
     '/**': {
       headers: {

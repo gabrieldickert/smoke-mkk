@@ -93,6 +93,14 @@ export const strings = {
   'consent.details.summary': 'Details',
   'consent.details.ga':
     'Google Analytics 4 der Google Ireland Ltd.: zählt Seitenaufrufe, Suchen (nur die Zahl der Treffer, nie dein Suchbegriff) und welche Standorte geöffnet werden. Dafür werden Cookies (_ga) für bis zu 12 Monate gespeichert. Daten können in die USA übermittelt werden.',
+  // §6 "Consent copy for custom code" (R-F12): picked by what is configured (ConsentBanner.vue).
+  'consent.title.custom': 'Tracking erlauben?',
+  'consent.body.custom':
+    'Wir würden gern Dienste von Drittanbietern einbinden, die messen, wie unsere Seite genutzt wird, oder Werbung auswerten. Das passiert nur, wenn du zustimmst – ohne Zustimmung lädt die Seite nichts davon. Du kannst deine Wahl jederzeit unten unter „Cookie-Einstellungen“ ändern.',
+  'consent.body.both':
+    'Wir würden gern mit Google Analytics und weiteren Diensten von Drittanbietern messen, wie unsere Seite genutzt wird. Das passiert nur, wenn du zustimmst – ohne Zustimmung lädt die Seite nichts davon. Du kannst deine Wahl jederzeit unten unter „Cookie-Einstellungen“ ändern.',
+  'consent.details.custom':
+    'Weitere Dienste von Drittanbietern, die wir einbinden (z. B. Statistik- oder Werbe-Pixel). Sie können Cookies setzen und Daten auch außerhalb der EU verarbeiten. Welche Dienste das sind, steht in der Datenschutzerklärung.',
   'consent.accept': 'Alle akzeptieren',
   'consent.necessary': 'Nur notwendige',
   'notFound.title': "Diese Seite gibt's nicht.",

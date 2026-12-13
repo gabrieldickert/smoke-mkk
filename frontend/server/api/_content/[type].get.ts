@@ -8,7 +8,11 @@ import type { H3Event } from 'h3'
 // The event goes into every reader: with a valid preview cookie it reads drafts, uncached (§5.5).
 const readers = {
   home: (e: H3Event) => getHome(e),
-  settings: (e: H3Event) => getSettings(e),
+  // §5.11: scriptDomains is for the CSP header only; the browser gets the rest.
+  settings: async (e: H3Event) => {
+    const { scriptDomains: _, ...settings } = await getSettings(e)
+    return settings
+  },
   impressum: (e: H3Event) => getLegal(e, 'impressum'),
   datenschutz: (e: H3Event) => getLegal(e, 'datenschutz'),
   banner: (e: H3Event) => getBanner(e),

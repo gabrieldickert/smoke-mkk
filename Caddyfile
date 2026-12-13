@@ -22,10 +22,7 @@ www.{$SITE_DOMAIN:localhost} {
 	import headers
 	encode zstd gzip
 
-	# The backoffice brings its own scripts; it gets no CSP (PLAN §4.4).
-	# ponytail: 'unsafe-inline' scripts for Nuxt's inline config script and gtag; per-request nonce if a strict CSP is asked for.
-	@site not path /umbraco /umbraco/*
-	header @site Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org https://*.google-analytics.com https://*.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+	# CSP: set by Nuxt (frontend/server/middleware/csp.ts) so the editor's allowed domains apply (PLAN §5.11).
 
 	# NF10: the external monitor reads these straight from Umbraco.
 	@health path /health /health/*
