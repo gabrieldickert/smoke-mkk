@@ -263,6 +263,7 @@ static void SelfChecks()
     Mail.Check();                 // §5.4 subject sanitising, address check, retry schedule
     Vendon.CheckAvailability();   // B12 traffic light against the Lastenheft cases
     VendonSync.Check();           // §5.7 address parse, [NN]/label, slug rule
+    LocationMachines.CheckHours(); // §5.15 R-B32 lenient opening-hours input
     Totp.Check();                 // §5.17 A4 RFC 6238 test vectors, ±1 step window, Base32
     ProductWishes.Check();        // §5.17 B12 vote cookie format and hash, wish name clean-up
     if (VendonPhotos.Allowed("https://cloud.vendon.net/images/vending_pic/1_large.jpg") is null

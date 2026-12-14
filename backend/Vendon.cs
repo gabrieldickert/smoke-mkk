@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Umbraco.Cms.Core.Models;
@@ -830,6 +831,16 @@ class LocationMachines(IServiceProvider services, IContentService content, ICont
         var pending = new List<(IContent Node, List<VendonSync.Unassigned> Machines)>();
         foreach (var node in notification.SavedEntities.Where(c => c.ContentType.Alias == "location"))
         {
+            // §5.15 lenient input (R-B32): every opening-hours row's from/to becomes HH:mm before storing; 24:30 and above refused.
+            switch (NormalizeHours(node.GetValue<string>("openingHours")))
+            {
+                case (false, _):
+                    notification.CancelOperation(new Umbraco.Cms.Core.Events.EventMessage("Öffnungszeiten", HoursMessage, Umbraco.Cms.Core.Events.EventMessageType.Error));
+                    return;
+                case (true, { } hours):
+                    node.SetValue("openingHours", hours);
+                    break;
+            }
             var taken = Picked(node.GetValue<string>("vendonMachines")).Select(n => open.GetValueOrDefault(n)).OfType<VendonSync.Unassigned>().ToList();
             var vendonLocation = node.GetValue<int>("vendonLocationId");
             if (vendonLocation <= 0 && taken.Count == 0 && user is not null)
@@ -889,6 +900,54 @@ class LocationMachines(IServiceProvider services, IContentService content, ICont
                 if (m.PictureUrl is { Length: > 0 }) services.GetService<VendonPhotos>()?.Trigger();   // §5.17 ST6: into the media library
                 log.LogInformation("Location picker: created machine {Node} ({Id}, Vendon {VendonId}) under {Parent} ({ParentId}), unpublished.", node.Name, node.Id, m.VendonId, location.Name, location.Id);
             }
+    }
+
+    // §5.15 (R-B32): the editor's regex ^([01]?\d|2[0-4])[:.][0-5]\d$ lets 7:00, 7.00 and 24:00 through; stored is always HH:mm.
+    public const string HoursMessage = "Bitte als HH:mm eingeben, z. B. 07:00.";
+    static readonly Regex HoursInput = new(@"^([01]?\d|2[0-4])[:.]([0-5]\d)$", RegexOptions.CultureInvariant);
+
+    // "7.00" → "07:00", "24:00" → "00:00" (until midnight); 24:01–24:59 or anything else → null.
+    public static string? Time(string? input)
+    {
+        var m = HoursInput.Match(input?.Trim() ?? "");
+        if (!m.Success) return null;
+        var h = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+        if (h == 24 && m.Groups[2].Value != "00") return null;
+        return $"{h % 24:00}:{m.Groups[2].Value}";
+    }
+
+    // The openingHours Block List value with every from/to normalized: (true, null) nothing to change, (true, json) changed,
+    // (false, _) a time the rule refuses. Empty from/to are left to the editor's mandatory check. Only the two aliases are touched.
+    public static (bool Ok, string? Json) NormalizeHours(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return (true, null);
+        JsonNode? root;
+        try { root = JsonNode.Parse(json); } catch (JsonException) { return (true, null); }
+        if (root?["contentData"] is not JsonArray rows) return (true, null);
+        var changed = false;
+        foreach (var value in rows.OfType<JsonObject>().SelectMany(r => r["values"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            if ((string?)value["alias"] is not ("from" or "to") || value["value"] is not JsonValue v || !v.TryGetValue<string>(out var raw)
+                || string.IsNullOrWhiteSpace(raw)) continue;
+            if (Time(raw) is not { } time) return (false, null);
+            if (time == raw) continue;
+            value["value"] = time;
+            changed = true;
+        }
+        return (true, changed ? root.ToJsonString() : null);
+    }
+
+    // Startup self-check (§10: no test project): the four R-B32 cases plus the stored shape.
+    public static void CheckHours()
+    {
+        void Expect(bool ok, string what) { if (!ok) throw new InvalidOperationException($"Opening hours self-check failed: {what}."); }
+        Expect(Time("7:00") == "07:00" && Time("7.00") == "07:00" && Time(" 07:30 ") == "07:30" && Time("22:00") == "22:00", "lenient times");
+        Expect(Time("24:00") == "00:00" && Time("24.00") == "00:00", "24:00 is midnight");
+        Expect(Time("24:30") is null && Time("25:00") is null && Time("7:60") is null && Time("7") is null && Time("7 Uhr") is null, "bad time accepted");
+        var (ok, json) = NormalizeHours("""{"contentData":[{"values":[{"alias":"days","value":["Mo"]},{"alias":"from","value":"7.00"},{"alias":"to","value":"24:00"}]}]}""");
+        Expect(ok && json is not null && json.Contains("\"07:00\"") && json.Contains("\"00:00\"") && json.Contains("\"Mo\""), "row normalized");
+        Expect(NormalizeHours("""{"contentData":[{"values":[{"alias":"from","value":"07:00"},{"alias":"to","value":"22:00"}]}]}""") == (true, null), "valid row rewritten");
+        Expect(!NormalizeHours("""{"contentData":[{"values":[{"alias":"from","value":"07:00"},{"alias":"to","value":"24:30"}]}]}""").Ok, "24:30 accepted");
     }
 
     // The picker's value: a JSON array of numbers (strings of digits tolerated); anything else → none.
