@@ -131,13 +131,18 @@ builder.Services.AddRateLimiter(o =>
     // `wish ip` permits if OMS sees that in practice.
     static bool FormPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method) && c.Request.Path.StartsWithSegments("/api/forms");
     static bool WishPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method) && c.Request.Path.StartsWithSegments("/api/product-wishes");
+    // R-B28: a new wish (not a vote) has its own window instead, 3 per client IP per 24 hours (sliding, hourly segments).
+    static bool WishCreate(HttpContext c) => HttpMethods.IsPost(c.Request.Method)
+        && c.Request.Path.Equals("/api/product-wishes", StringComparison.OrdinalIgnoreCase);
     static bool LoginPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method)
         && c.Request.Path.Equals("/umbraco/management/api/v1/security/back-office/login", StringComparison.OrdinalIgnoreCase);
-    static RateLimitPartition<string> PerIp(string key, int permits) => RateLimitPartition.GetSlidingWindowLimiter(key,
-        _ => new SlidingWindowRateLimiterOptions { PermitLimit = permits, Window = TimeSpan.FromMinutes(10), SegmentsPerWindow = 10, QueueLimit = 0 });
+    static RateLimitPartition<string> PerIp(string key, int permits, int segments = 10, TimeSpan? window = null) =>
+        RateLimitPartition.GetSlidingWindowLimiter(key, _ => new SlidingWindowRateLimiterOptions
+            { PermitLimit = permits, Window = window ?? TimeSpan.FromMinutes(10), SegmentsPerWindow = segments, QueueLimit = 0 });
     o.GlobalLimiter = PartitionedRateLimiter.CreateChained(
         PartitionedRateLimiter.Create<HttpContext, string>(c =>
             FormPost(c) ? PerIp("ip " + c.Connection.RemoteIpAddress, 5) :
+            WishCreate(c) ? PerIp("wish create ip " + c.Connection.RemoteIpAddress, 3, 24, TimeSpan.FromHours(24)) :
             WishPost(c) ? PerIp("wish ip " + c.Connection.RemoteIpAddress, 5) :
             LoginPost(c) ? PerIp("login " + c.Connection.RemoteIpAddress, 10) : RateLimitPartition.GetNoLimiter("")),
         PartitionedRateLimiter.Create<HttpContext, string>(c => !FormPost(c) && !WishPost(c) ? RateLimitPartition.GetNoLimiter("") :
@@ -459,8 +464,8 @@ static async Task<(IResult? Error, JsonElement Body)> ReadForm(HttpContext http,
 
 // POST /api/product-wishes, docs/PLAN.md §5.17 B12: { name, website, token } → ReadForm's checks → 400 field error on `name`
 // (required · tooLong, the §5.4 codes) → 204 once the wish exists as an unpublished productWish under productWishList; editors
-// publish or delete it. 503 when the productWishList node is missing (doc types not imported yet). No mail. The 429 comes from
-// the rate limiter. The log names the node id only, never the text.
+// publish or delete it. 503 when the productWishList node is missing (doc types not imported yet). No mail. 429 from the rate
+// limiter (R-B28: 3 per IP per 24 h) or the queue cap below. The log names the node id only, never the text.
 static async Task<IResult> SubmitWish(HttpContext http, FormTokens tokens, IContentService content, ILoggerFactory logs)
 {
     var (error, body) = await ReadForm(http, tokens);
@@ -476,10 +481,24 @@ static async Task<IResult> SubmitWish(HttpContext http, FormTokens tokens, ICont
 
     if (content.GetRootContent().FirstOrDefault(c => c.ContentType.Alias == "productWishList" && !c.Trashed) is not { } list)
         return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable);
+    // R-B28: a duplicate (published or not; trashed nodes have left the list) creates nothing and still answers 204; more than
+    // ProductWishes.MaxQueued unpublished → 429, warned once per full spell, without wish text.
+    // ponytail: reads all children per create (fine at hundreds); a name index if the list ever grows to thousands.
+    var wishes = content.GetPagedChildren(list.Id, 0, int.MaxValue, out _).Where(w => !w.Trashed).ToList();
+    var log = logs.CreateLogger("SmokeMkk.Cms.ProductWishes");
+    var key = ProductWishes.Key(name);
+    if (wishes.Any(w => ProductWishes.Key(w.Name ?? "") == key)) return Results.NoContent();
+    if (wishes.Count(w => !w.Published) >= ProductWishes.MaxQueued)
+    {
+        if (Interlocked.Exchange(ref ProductWishes.QueueFullWarned, 1) == 0)
+            log.LogWarning("Product wish queue full ({Max} unpublished); new wishes get 429 until editors publish or delete some.", ProductWishes.MaxQueued);
+        return Results.Problem(statusCode: StatusCodes.Status429TooManyRequests);
+    }
+    Interlocked.Exchange(ref ProductWishes.QueueFullWarned, 0);
     var wish = content.Create(name, list, "productWish", ProductWishes.SuperUser);
     if (!content.Save(wish, ProductWishes.SuperUser).Success)
         return Results.Problem(statusCode: StatusCodes.Status500InternalServerError);
-    logs.CreateLogger("SmokeMkk.Cms.ProductWishes").LogInformation("Product wish {Id} created (unpublished).", wish.Id);
+    log.LogInformation("Product wish {Id} created (unpublished).", wish.Id);
     return Results.NoContent();
 }
 
@@ -592,6 +611,12 @@ static class ProductWishes
     public static string Clean(string name) =>
         Regex.Replace(string.Concat(name.Select(c => char.IsControl(c) ? ' ' : c)), @"\s+", " ").Trim();
 
+    // R-B28 (§5.17 "Anti-spam for suggestions"): two names are the same wish when their keys match — SearchFold (lower case,
+    // ä → ae …, accents off) with whitespace collapsed. Unpublished wishes beyond MaxQueued are refused with 429.
+    public static string Key(string name) => Clean(Vendon.SearchFold(name));
+    public const int MaxQueued = 50;
+    public static int QueueFullWarned;   // 1 while the queue is full and the warning has been logged
+
     // Startup self-check (B2): cookie format, hash shape, clean-up.
     public static void Check()
     {
@@ -603,6 +628,8 @@ static class ProductWishes
         Expect(Hash(null) is null && Hash("") is null && Hash(cookie + "A") is null && Hash("AAAAAAAAAAAAAAAAAAAAA=") is null
             && Hash("AAAAAAAAAAAAAAAAAAAA+/") is null, "malformed cookie accepted");
         Expect(Clean("  Club\r\nMate \t Zero ") == "Club Mate Zero" && Clean("\n\t ") == "", "clean-up");
+        Expect(Key("Club-Mate  ") == Key("club-mate") && Key("Käse") == Key("kaese") && Key(" Club \t Mate") == Key("club mate")
+            && Key("Club-Mate") != Key("Club Mate"), "duplicate-name key");
     }
 }
 
