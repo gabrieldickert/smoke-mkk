@@ -169,14 +169,19 @@ export type ServerSettings = SettingsContent & { scriptDomains: string[] }
 // block), anything else counts as unset (the CI default stays).
 const HEX = /^#[0-9a-f]{6}$/i
 const hex = (v: unknown) => (typeof v === 'string' && HEX.test(v.trim()) ? v.trim() : null)
+// R-F22 (security audit Low): both go into an href (Instagram link, `mailto:`), so only an https URL
+// and a plain address pass; anything else renders as unset (no link).
+const HTTPS_URL = /^https:\/\/[^\s]+$/i
+const EMAIL = /^[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/i
+const match = (v: unknown, re: RegExp) => (re.test(str(v).trim()) ? str(v).trim() : '')
 
 function mapSettings(item: Item | undefined, children: Item[]): ServerSettings {
   const p = item?.properties ?? {}
   const ga = str(p.gaMeasurementId).trim()
   const script = str(p.customScript)
   return {
-    instagramUrl: str(p.instagramUrl),
-    contactEmail: str(p.contactEmail),
+    instagramUrl: match(p.instagramUrl, HTTPS_URL),
+    contactEmail: match(p.contactEmail, EMAIL),
     footerClaim: str(p.footerClaim),
     gaMeasurementId: ga,
     // Unknown (no node, no value) counts as on: the 18+ question is the safe default.
@@ -225,7 +230,8 @@ interface Media {
   width?: number
   height?: number
 }
-const SAFE_HREF = /^(?:https?:\/\/|mailto:|tel:|\/(?!\/))/i
+// R-F22: `/\` too, which browsers read as `//` (protocol-relative, another host).
+const SAFE_HREF = /^(?:https?:\/\/|mailto:|tel:|\/(?![/\\]))/i
 
 // §5.17 A3 (R-F16): `location` is a single-node Content Picker, null or a 0–1 item array; with
 // `expand=properties[location]` the item carries its own properties, and with them the slug.

@@ -1,13 +1,19 @@
 // §5.17 maintenance mode (R-F19): the gate, server-side, so no page HTML leaks while it is on.
-// - Not a page: Nuxt's assets (/_nuxt, /__nuxt*), files with an extension (public/, payloads),
-//   /api/** and everything proxy.ts forwards (/umbraco, /App_Plugins, /media). The backoffice
-//   included, or editors could not switch the mode off again through `web` (§4.4).
+// - Not gated (R-F22: one explicit list, not "any path with a dot"): Nuxt's build assets (/_nuxt/),
+//   /favicon*, the files in public/ (brand/, fonts/, logo.png, logo.webp, robots.txt — keep this
+//   list in step with the directory), /api/** and everything proxy.ts forwards (/umbraco,
+//   /App_Plugins, /media). The backoffice included, or editors could not switch the mode off again
+//   through `web` (§4.4). Everything else is gated, Nuxt's error render (/__nuxt_error) included,
+//   so a 404 or error page shows the maintenance page too (app/plugins/maintenance.ts, error.vue).
 // - `?smk_pass=end`: deletes the cookie, 302 to `/`.
 // - `?smk_pass=<token>` while on: checked against the backend (GET /api/maintenance-pass/{token},
 //   204 = valid); valid → cookie `smk_pass` (HttpOnly, SameSite=Lax, Path=/, 8 h, Secure on https)
 //   and 302 to the same URL without the parameter; invalid → the maintenance page. While off, the
 //   parameter is only stripped (302), so a stale link leaves no token in the address bar.
-// - Otherwise a valid `smk_pass` cookie passes. Checks are cached in memory 60 s per token.
+// - Otherwise a valid `smk_pass` cookie passes. Only definite answers (204 valid, 404 invalid) are
+//   cached, in memory 60 s per token; 429/5xx/unreachable count as invalid for this request only.
+//   The check carries the visitor's address as X-Forwarded-For (as proxy.ts does), so the backend's
+//   per-IP limiter counts visitors, not this server.
 // - Locked page requests get 503 + Retry-After 3600 + X-Robots-Tag noindex; app.vue renders the
 //   standalone maintenance page from event.context.maintenance (the legal pages render as usual).
 // - Settings unreadable (Umbraco down): the mode counts as off; the pages show their own error states.
@@ -16,7 +22,8 @@
 import type { MaintenanceState } from '#shared/maintenance'
 import { isOpenPage } from '#shared/maintenance'
 
-const NOT_A_PAGE = /^\/(?:api\/|umbraco(?:[/?]|$)|App_Plugins\/|media\/|_nuxt\/|__nuxt)|\.[a-z0-9]+$/i
+const NOT_A_PAGE =
+  /^\/(?:api\/|umbraco(?:\/|$)|App_Plugins\/|media\/|_nuxt\/|favicon|brand\/|fonts\/|logo\.(?:png|webp)$|robots\.txt$)/i
 const COOKIE = 'smk_pass'
 const TOKEN = /^[A-Za-z0-9_-]{16,2048}$/ // Data Protection output is base64url
 const TTL = 60_000
@@ -28,20 +35,22 @@ async function validPass(event: Parameters<typeof getRequestURL>[0], token: stri
   const now = Date.now()
   const hit = checks.get(token)
   if (hit && hit.until > now) return hit.ok
-  let ok = false
+  let status = 0
   try {
     const res = await $fetch.raw(`${useRuntimeConfig(event).umbracoUrl}/api/maintenance-pass/${token}`, {
+      headers: { 'x-forwarded-for': clientIp(event) },
       ignoreResponseError: true,
       retry: 0,
       timeout: 5000,
     })
-    ok = res.status === 204
+    status = res.status
   } catch {
-    ok = false // backend unreachable: fail closed, the visitor sees the maintenance page
+    status = 0 // backend unreachable: fail closed, the visitor sees the maintenance page
   }
+  if (status !== 204 && status !== 404) return false // not definite: no cache, ask again next time
   if (checks.size > 1000) checks.clear()
-  checks.set(token, { ok, until: now + TTL })
-  return ok
+  checks.set(token, { ok: status === 204, until: now + TTL })
+  return status === 204
 }
 
 export default defineEventHandler(async (event) => {
@@ -85,7 +94,9 @@ export default defineEventHandler(async (event) => {
   const state: MaintenanceState = cookie && (await validPass(event, cookie)) ? 'pass' : 'locked'
   event.context.maintenance = state
   setResponseHeader(event, 'cache-control', 'no-store')
-  if (state === 'locked' && !isOpenPage(path)) {
+  // Nuxt's error render carries the failed page's URL in `url` (a legal page's error stays open).
+  const page = path.startsWith('/__nuxt_error') ? String(getQuery(event).url ?? '').split('?')[0]! : path
+  if (state === 'locked' && !isOpenPage(page)) {
     setResponseStatus(event, 503, 'Service Unavailable')
     setResponseHeader(event, 'retry-after', 3600)
     setResponseHeader(event, 'x-robots-tag', 'noindex')

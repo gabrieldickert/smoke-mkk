@@ -30,6 +30,12 @@ www.{$SITE_DOMAIN:localhost} {
 		reverse_proxy api:8080
 	}
 
+	# R-D3: the backoffice may be framed only by itself (Umbraco's preview), never by other sites.
+	header /umbraco* {
+		X-Frame-Options "SAMEORIGIN"
+		Content-Security-Policy "frame-ancestors 'self'"
+	}
+
 	# Everything else is Nuxt; it forwards the §5 routes, /umbraco and /media to Umbraco itself.
 	handle {
 		reverse_proxy web:3000

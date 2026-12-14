@@ -63,6 +63,14 @@ class MailQueue(IScopeProvider scopes)
         scope.Complete();
     }
 
+    // R-B35: K7 confirmations queued since `since` (rows stay 30 days, so a 24 h count is exact across restarts).
+    public int ConfirmationsSince(DateTime since)
+    {
+        using var scope = scopes.CreateScope(autoComplete: true);
+        return scope.Database.ExecuteScalar<int>($"SELECT COUNT(*) FROM [{OutboundMailRow.Table}] WHERE [Kind] = @0 AND [CreatedAt] > @1",
+            "confirmation", since);
+    }
+
     // §5.4 /health/mail: healthy = no Failed row younger than 7 days.
     public bool Healthy()
     {

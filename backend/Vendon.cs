@@ -132,7 +132,9 @@ class VendonPoller(PublishedSite site, IHttpClientFactory http, ILogger<VendonPo
             }
             return Vendon.Map(products);
         }
-        catch (Exception e) when ((e is HttpRequestException or TaskCanceledException or JsonException) && !ct.IsCancellationRequested)
+        // R-B35: any failure of one machine (also an unexpected one in the mapping, e.g. an overflow from absurd counts) is
+        // logged and skipped; the pass goes on with the next machine. A body over the client's 5 MB cap is an HttpRequestException.
+        catch (Exception e) when (!ct.IsCancellationRequested)
         {
             log.LogWarning("Vendon request failed for machine {MachineId}: {Error}.", id, e.GetType().Name);
             errors.Add($"machine {id}: {e.GetType().Name}");
@@ -156,7 +158,7 @@ static class Vendon
         products
             .Where(p => p.Type == "PRODUCT" && p.Name is not null && p.Selections is { Count: > 0 })
             .Select(p => (Name: CleanName(p.Name!), p.Amount, p.AmountMax, Selections: p.Selections!, StockId: Int(p.StockId),
-                Prices: p.Selections!.Select(s => s.Price).OfType<decimal>().ToList()))
+                Prices: p.Selections!.Select(s => s.Price).OfType<decimal>().Where(PlausiblePrice).ToList()))
             .Where(p => p.Name.Length > 0 && !HiddenPrefixes.Any(h => p.Name.StartsWith(h, StringComparison.OrdinalIgnoreCase)))
             .GroupBy(p => Fold(p.Name), StringComparer.Ordinal)
             .Select(g => new StockItem(g.Key, g.First().Name, Categorize(g.First().Name),
@@ -167,6 +169,10 @@ static class Vendon
             .OrderBy(i => i.Category)
             .ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+    // R-B35: a selection price outside 0 … 100 000 € is treated as no price (untrusted input; the cents cast cannot overflow).
+    public const decimal MaxPrice = 100_000m;
+    static bool PlausiblePrice(decimal price) => price is >= 0 and <= MaxPrice;
 
     // docs/PLAN.md §5.3 "Visibility (B11 + L5)", in this order: the category's showProducts is the legal gate (nothing
     // overrides it) → the machine's hideHere → the machine's showHere → the product's hiddenGlobally.
@@ -242,6 +248,20 @@ static class Vendon
             ]}
             """;
         var merged = Map(JsonSerializer.Deserialize<VendonProducts>(twoRows, JsonSerializerOptions.Web)!.Result!);
+        // R-B35: prices outside 0 … 100 000 € are no price — a negative, an absurd and one just above the cap; the cap itself counts.
+        const string ranges = """
+            {"result":[
+              {"stock_id":1,"type":"PRODUCT","name":"Huge","amount":1,"amount_max":10,"selections":[{"price":1e20,"selection":1}]},
+              {"stock_id":2,"type":"PRODUCT","name":"Negative","amount":1,"amount_max":10,"selections":[{"price":-5,"selection":2},{"price":100000.01,"selection":3}]},
+              {"stock_id":4,"type":"PRODUCT","name":"Mixed","amount":1,"amount_max":10,"selections":[{"price":-1,"selection":4},{"price":3.5,"selection":5}]},
+              {"stock_id":5,"type":"PRODUCT","name":"Top","amount":1,"amount_max":10,"selections":[{"price":100000,"selection":6}]}
+            ]}
+            """;
+        if (Map(JsonSerializer.Deserialize<VendonProducts>(ranges, JsonSerializerOptions.Web)!.Result!) is not
+                [{ ProductKey: "huge", PriceCents: null }, { ProductKey: "mixed", PriceCents: 350 }, { ProductKey: "negative", PriceCents: null },
+                 { ProductKey: "top", PriceCents: 10_000_000 }])
+            failed.Add("price range: " + JsonSerializer.Serialize(Map(JsonSerializer.Deserialize<VendonProducts>(ranges, JsonSerializerOptions.Web)!.Result!)));
+
         if (merged is not [{ ProductKey: "gratis wasser", PriceCents: null }, { ProductKey: "null wasser", PriceCents: null },
                 { ProductKey: "red bull", Name: "Red Bull", PriceCents: 200, Selections: [3, 12], VendonIds: [3, 7] } item]
             || item.ProductKey != Fold(item.Name))
@@ -588,7 +608,9 @@ class VendonSync(IHttpClientFactory http, IContentService content, IContentTypeS
             errors.Add($"{route}: more than 100 pages");
             return null;
         }
-        catch (Exception e) when ((e is HttpRequestException or TaskCanceledException or JsonException) && !ct.IsCancellationRequested)
+        // R-B35: any failure of one machine (also an unexpected one in the mapping, e.g. an overflow from absurd counts) is
+        // logged and skipped; the pass goes on with the next machine. A body over the client's 5 MB cap is an HttpRequestException.
+        catch (Exception e) when (!ct.IsCancellationRequested)
         {
             log.LogWarning("Vendon sync: {Route} request failed: {Error}; pass skipped.", route, e.GetType().Name);
             errors.Add($"{route}: {e.GetType().Name}");

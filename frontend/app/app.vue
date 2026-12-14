@@ -52,9 +52,8 @@ useHead(() => ({ style: colorCss.value ? [{ key: 'site-colors', textContent: col
 // request; SSR hands the state to the client. Locked → the standalone maintenance page instead of
 // the layout on every route but the legal pages (client navigation included, so nothing renders
 // past the gate); pass → the slim bar above the page.
-const maintenance = useState<MaintenanceState>('maintenance', () =>
-  import.meta.server ? ((useRequestEvent()?.context.maintenance as MaintenanceState | undefined) ?? null) : null,
-)
+// The state itself is set by app/plugins/maintenance.ts (R-F22), so error.vue has it as well.
+const maintenance = useState<MaintenanceState>('maintenance')
 const route = useRoute()
 const locked = computed(() => maintenance.value === 'locked' && !isOpenPage(route.path))
 </script>

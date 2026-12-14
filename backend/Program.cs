@@ -150,13 +150,20 @@ builder.Services.AddRateLimiter(o =>
     static RateLimitPartition<string> PerIp(string key, int permits, int segments = 10, TimeSpan? window = null) =>
         RateLimitPartition.GetSlidingWindowLimiter(key, _ => new SlidingWindowRateLimiterOptions
             { PermitLimit = permits, Window = window ?? TimeSpan.FromMinutes(10), SegmentsPerWindow = segments, QueueLimit = 0 });
+    // R-B35: the per-IP key is ClientIp.Key — an IPv6 client counts by its /64 (one household or VPS gets a whole /64, so
+    // per-address windows were free to rotate around), IPv4 and IPv4-mapped IPv6 by the address.
+    static string Ip(HttpContext c) => ClientIp.Key(c.Connection.RemoteIpAddress);
     o.GlobalLimiter = PartitionedRateLimiter.CreateChained(
         PartitionedRateLimiter.Create<HttpContext, string>(c =>
-            FormPost(c) ? PerIp("ip " + c.Connection.RemoteIpAddress, 5) :
-            WishCreate(c) ? PerIp("wish create ip " + c.Connection.RemoteIpAddress, 3, 24, TimeSpan.FromHours(24)) :
-            WishPost(c) ? PerIp("wish ip " + c.Connection.RemoteIpAddress, 5) :
-            PassCheck(c) ? PerIp("pass ip " + c.Connection.RemoteIpAddress, 30) :
-            LoginPost(c) ? PerIp("login " + c.Connection.RemoteIpAddress, 10) : RateLimitPartition.GetNoLimiter("")),
+            FormPost(c) ? PerIp("ip " + Ip(c), 5) :
+            WishCreate(c) ? PerIp("wish create ip " + Ip(c), 3, 24, TimeSpan.FromHours(24)) :
+            WishPost(c) ? PerIp("wish ip " + Ip(c), 5) :
+            PassCheck(c) ? PerIp("pass ip " + Ip(c), 30) :
+            LoginPost(c) ? PerIp("login " + Ip(c), 10) : RateLimitPartition.GetNoLimiter("")),
+        // R-B35: a vote (a wish POST that is not a new wish) also counts in a day window, 20 per client IP per 24 hours
+        // (sliding, hourly segments), on top of the 5 per 10 minutes above.
+        PartitionedRateLimiter.Create<HttpContext, string>(c =>
+            WishPost(c) && !WishCreate(c) ? PerIp("vote day ip " + Ip(c), 20, 24, TimeSpan.FromHours(24)) : RateLimitPartition.GetNoLimiter("")),
         PartitionedRateLimiter.Create<HttpContext, string>(c => !FormPost(c) && !WishPost(c) && !PassCheck(c) ? RateLimitPartition.GetNoLimiter("") :
             RateLimitPartition.GetFixedWindowLimiter("route " + (PassCheck(c) ? "maintenance-pass" : WishPost(c) ? "product-wishes" : Forms.KindOf(c.Request.Path)),
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
@@ -197,6 +204,7 @@ builder.Services.AddHttpClient("vendon", c =>
     {
         c.BaseAddress = new Uri(vendonBaseUrl);
         c.Timeout = TimeSpan.FromSeconds(10);
+        c.MaxResponseContentBufferSize = 5 * 1024 * 1024;   // R-B35: one answer over 5 MB fails that request, not the process
         if (vendonConfigured) c.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Token", vendonKey);
         c.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
     })
@@ -273,6 +281,7 @@ static void SelfChecks()
     LocationMachines.CheckHours(); // §5.15 R-B32 lenient opening-hours input
     Totp.Check();                 // §5.17 A4 RFC 6238 test vectors, ±1 step window, Base32
     ProductWishes.Check();        // §5.17 B12 vote cookie format and hash, wish name clean-up
+    ClientIp.Check();             // R-B35 limiter key: IPv6 by /64, IPv4 and mapped IPv4 by address
     if (VendonPhotos.Allowed("https://cloud.vendon.net/images/vending_pic/1_large.jpg") is null
         || VendonPhotos.Allowed("http://CLOUD.vendon.net/x.jpg") is null
         || VendonPhotos.Allowed("https://cloud.vendon.net.evil.example/x.jpg") is not null
@@ -388,9 +397,9 @@ void MapApi(IEndpointRouteBuilder api)
     // §5.4 forms (Pflichtenheft K1–K10). The token is the K8 spam check: a signed issue time, valid 3 s … 24 h after issue.
     api.MapGet("/api/forms/token", (FormTokens tokens) => Results.Ok(new FormTokenDto(tokens.Issue()))).AddEndpointFilter(NoStore);
 
-    // §5.17 Maintenance mode (R-B31): 204 valid pass · 404 invalid, tampered or expired. No body, no-store, rate-limited above.
-    api.MapGet("/api/maintenance-pass/{token}", (string token, MaintenancePass passes) =>
-        passes.Valid(token) ? Results.NoContent() : Results.NotFound()).AddEndpointFilter(NoStore);
+    // §5.17 Maintenance mode (R-B31): 204 valid pass · 404 invalid, tampered or expired (R-B35: or its user is gone, disabled or locked out). No body, no-store, rate-limited above.
+    api.MapGet("/api/maintenance-pass/{token}", async (string token, MaintenancePass passes) =>
+        await passes.Valid(token) ? Results.NoContent() : Results.NotFound()).AddEndpointFilter(NoStore);
 
     // K3 select lists: every location and machine, unpublished included (a hidden machine can still be reported); 60 s cache.
     api.MapGet("/api/forms/fault-locations", (FaultSites faults) => Results.Ok(faults.Get()));
@@ -449,6 +458,15 @@ static async Task<IResult> SubmitForm(string kind, HttpContext http, FormTokens 
         new() { Kind = "notification", FormKind = kind, To = to, ReplyTo = hasEmail ? form.Email : null,
             Subject = Mail.Subject($"{form.Topic} – {form.Who}"), Body = Forms.Body(form.Lines), NextAttemptAt = now, CreatedAt = now },
     ];
+    // R-B35: at most Forms.MaxConfirmationsPerDay K7 confirmations in 24 h over all forms, counted from OutboundMail, so the form
+    // cannot be used to mail strangers in bulk; above that the operator still gets the notification. The warning carries no address.
+    // ponytail: count then insert is not atomic — two parallel submissions at the cap can both send (one over); fine for a cap.
+    if (hasEmail && queue.ConfirmationsSince(now.AddHours(-24)) >= Forms.MaxConfirmationsPerDay)
+    {
+        hasEmail = false;
+        logs.CreateLogger("SmokeMkk.Cms.Forms").LogWarning("Form {Kind}: daily confirmation cap ({Max} in 24 h) reached; confirmation not sent.",
+            kind, Forms.MaxConfirmationsPerDay);
+    }
     if (hasEmail)
         rows.Add(new() { Kind = "confirmation", FormKind = kind, To = form.Email, Subject = Mail.Subject(Forms.ConfirmSubject),
             Body = $"{site.SettingsText(Forms.ConfirmAlias[kind]) ?? Forms.ConfirmSeed}\n\nAnliegen: {form.Topic}\n"
@@ -609,6 +627,34 @@ record FaultMachineDto(int Number, string Label);
 record ProductWishDto(Guid Key, string Name);   // §5.17 B12 public: no count
 record ProductWishRankDto(Guid Key, string Name, int Votes, bool Published);   // §5.17 B12 backoffice ranking only
 
+// R-B35: the rate limiter's per-client key. IPv4 → the address; IPv4-mapped IPv6 (::ffff:a.b.c.d) → the IPv4 address, so a
+// dual-stack socket and a plain one count alike; other IPv6 → its /64 prefix ("2001:db8:1:2::/64"), the smallest block a
+// provider hands to one customer. No address (a test host) → "".
+static class ClientIp
+{
+    public static string Key(IPAddress? ip)
+    {
+        if (ip is null) return "";
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6) return ip.ToString();
+        var bytes = ip.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+        return new IPAddress(bytes) + "/64";
+    }
+
+    // Startup self-check (B2): same /64 shares a key, the next /64 does not, scope ids and mapped IPv4 fold, IPv4 unchanged.
+    public static void Check()
+    {
+        void Expect(bool ok, string what) { if (!ok) throw new InvalidOperationException($"Client IP self-check failed: {what}."); }
+        string K(string ip) => Key(IPAddress.Parse(ip));
+        Expect(K("2001:db8:1:2::1") == "2001:db8:1:2::/64" && K("2001:db8:1:2:ffff:ffff:ffff:ffff") == K("2001:db8:1:2::1"), "same /64");
+        Expect(K("2001:db8:1:3::1") != K("2001:db8:1:2::1"), "next /64 shares the key");
+        Expect(K("fe80::1%12") == K("fe80::2"), "scope id");
+        Expect(K("203.0.113.7") == "203.0.113.7" && K("::ffff:203.0.113.7") == "203.0.113.7" && K("203.0.113.8") != K("203.0.113.7"), "IPv4");
+        Expect(Key(null) == "", "no address");
+    }
+}
+
 // docs/PLAN.md §5.17 B12 (R-B27): product wishes and their votes. A wish is a productWish node under the one productWishList
 // (name = node name, ≤ 100); a vote is a ProductWishVote row (WishKey, TokenHash = lower-case hex SHA-256 of the smk_vote
 // cookie, CreatedUtc), unique on the pair. No IP, no count outside the backoffice.
@@ -723,6 +769,7 @@ static class Forms
         path.Value?.Split('/', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(2) is { } k && Kinds.Contains(k) ? k : "other";
 
     public const string FallbackTo = "info@smokemkk.de";
+    public const int MaxConfirmationsPerDay = 200;   // R-B35 (K7)
     public const string ConfirmSubject = "Deine Anfrage bei Smoke MKK";   // §6 form.confirm.subject
     // §6 *seed* form.confirm.*: the same text for all four; also used when an editor empties the settings field.
     public const string ConfirmSeed = "Hallo, danke für deine Nachricht an Smoke MKK. Wir haben sie erhalten und melden uns so schnell wie möglich. Bitte antworte nicht auf diese E-Mail. Viele Grüße, dein Smoke-MKK-Team";
@@ -870,7 +917,9 @@ class FormFields(JsonElement body)
 // base64url, so it travels in a path segment and a query string unescaped. Not single-use; the expiry bounds it.
 // ponytail: keys are Data Protection's own (a restart of a container without persisted keys ends every pass — the editor
 // clicks "Website ansehen" again); the pass travels once in a URL (Nuxt strips it with a 302). Upgrade: a one-time code.
-class MaintenancePass(IDataProtectionProvider protection)
+// R-B35: a pass is valid only while its issuing user exists, is approved (not disabled) and not locked out — one user lookup per
+// check (Nuxt checks at most once a minute per token), so disabling or locking a user ends their pass within that minute.
+class MaintenancePass(IDataProtectionProvider protection, IUserService users)
 {
     public const string Purpose = "SmokeMkk.MaintenancePass";
     public static readonly TimeSpan Lifetime = TimeSpan.FromHours(8);
@@ -878,21 +927,26 @@ class MaintenancePass(IDataProtectionProvider protection)
     readonly IDataProtector protector = protection.CreateProtector(Purpose);
 
     public string Issue(Guid userKey) => Issue(protector, userKey, DateTime.UtcNow + Lifetime);
-    public bool Valid(string? token) => Valid(protector, token, DateTime.UtcNow);
+    public async Task<bool> Valid(string? token) =>
+        UserOf(protector, token, DateTime.UtcNow) is { } key && Allowed(await users.GetAsync(key));
+
+    static bool Allowed(Umbraco.Cms.Core.Models.Membership.IUser? user) => user is { IsApproved: true, IsLockedOut: false };
 
     static string Issue(IDataProtector p, Guid userKey, DateTime expiresUtc) =>
         p.Protect(System.Text.Json.JsonSerializer.Serialize(new Payload(userKey, expiresUtc)));
 
-    static bool Valid(IDataProtector p, string? token, DateTime now)
+    // The issuing user's key of a well-formed, unexpired pass; null otherwise.
+    static Guid? UserOf(IDataProtector p, string? token, DateTime now)
     {
-        if (string.IsNullOrEmpty(token) || token.Length > 1024) return false;
+        if (string.IsNullOrEmpty(token) || token.Length > 1024) return null;
         try
         {
             var payload = System.Text.Json.JsonSerializer.Deserialize<Payload>(p.Unprotect(token));
-            return payload is not null && payload.UserKey != Guid.Empty && payload.ExpiresUtc > now;
+            return payload is not null && payload.UserKey != Guid.Empty && payload.ExpiresUtc > now ? payload.UserKey : null;
         }
-        catch (Exception e) when (e is CryptographicException or System.Text.Json.JsonException or FormatException) { return false; }
+        catch (Exception e) when (e is CryptographicException or System.Text.Json.JsonException or FormatException) { return null; }
     }
+    static bool Valid(IDataProtector p, string? token, DateTime now) => UserOf(p, token, now) is not null;
 
     // Startup self-check with an ephemeral key ring: a fresh pass is valid, one past its expiry is not, a changed character
     // is not, and a token of another purpose (the forms token's) is not.
@@ -910,6 +964,14 @@ class MaintenancePass(IDataProtectionProvider protection)
         Expect(!Valid(p, provider.CreateProtector("SmokeMkk.Forms.Token.v1").Protect(System.Text.Json.JsonSerializer.Serialize(new Payload(Guid.NewGuid(), now + Lifetime))), now),
             "other purpose accepted");
         Expect(!Valid(p, Issue(p, Guid.Empty, now + Lifetime), now) && !Valid(p, "", now) && !Valid(p, null, now), "empty pass accepted");
+        // R-B35: the issuing user must exist, be approved and not locked out.
+        var user = new Umbraco.Cms.Core.Models.Membership.User(new Umbraco.Cms.Core.Configuration.Models.GlobalSettings()) { IsApproved = true };
+        Expect(Allowed(user), "active user refused");
+        user.IsLockedOut = true;
+        Expect(!Allowed(user), "locked-out user accepted");
+        user.IsLockedOut = false;
+        user.IsApproved = false;
+        Expect(!Allowed(user) && !Allowed(null), "disabled or missing user accepted");
     }
 }
 
@@ -1398,7 +1460,26 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
                     return;
                 }
             }
+            // R-B35: the Instagram link is empty or https://, the contact address empty or one Mail.ValidAddress accepts.
+            if (LinkProblem(node.GetValue<string>("instagramUrl"), node.GetValue<string>("contactEmail")) is { } linkMessage)
+            {
+                notification.CancelOperation(new Umbraco.Cms.Core.Events.EventMessage("Einstellungen", linkMessage, Umbraco.Cms.Core.Events.EventMessageType.Error));
+                return;
+            }
         }
+    }
+
+    // R-B35: instagramUrl and contactEmail, the §9.1 R-B35 messages; null when both are valid (empty counts as valid).
+    public const string HttpsOnly = "Bitte gib einen Link an, der mit https:// beginnt.";
+    public const string BadAddress = "Bitte gib eine gültige E-Mail-Adresse an.";
+    public static string? LinkProblem(string? instagramUrl, string? contactEmail)
+    {
+        var url = (instagramUrl ?? "").Trim();
+        if (url.Length > 0 && !(url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Length > 0))
+            return HttpsOnly;
+        var email = (contactEmail ?? "").Trim();
+        return email.Length > 0 && !Mail.ValidAddress(email) ? BadAddress : null;
     }
 
     // The first problem as a German sentence, or null when all three fields are valid.
@@ -1436,6 +1517,11 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
         Expect(Problem(null, null, "example.org\r\n*.example.com\r\nconnect.facebook.net") is null, "valid hosts refused");
         Expect(Problem(null, null, "example.org\nhttps://evil.example/x")?.Contains("Zeile 2") == true
             && Problem(null, null, "Example.org") is not null && Problem(null, null, "localhost") is not null, "bad host accepted");
+        // R-B35 instagramUrl / contactEmail.
+        Expect(LinkProblem(null, null) is null && LinkProblem(" ", "") is null && LinkProblem("https://www.instagram.com/smoke.mkk", "info@smokemkk.de") is null, "valid links refused");
+        Expect(LinkProblem("javascript:alert(1)", null) == HttpsOnly && LinkProblem("http://x", null) == HttpsOnly && LinkProblem("https://", null) == HttpsOnly
+            && LinkProblem("//instagram.com/x", null) == HttpsOnly && LinkProblem("data:text/html,https://x", null) == HttpsOnly, "bad link accepted");
+        Expect(LinkProblem(null, "no address") == BadAddress && LinkProblem(null, "a@b.de\r\nBcc: c@d.de") == BadAddress && LinkProblem(null, "max@localhost") == BadAddress, "bad address accepted");
     }
 }
 
@@ -1551,10 +1637,30 @@ class BannerGate(Umbraco.Cms.Core.DeliveryApi.IApiContentResponseBuilder inner) 
 
 // docs/PLAN.md §5.17 A4 (R-B26): RFC 6238 TOTP — HMAC-SHA1, 30 s steps, 6 digits, accepted one step either side. The secret is
 // 20 random bytes as unpadded RFC 4648 Base32 (what authenticator apps take); the shared key is its decoded bytes.
-// ponytail: a code stays valid for its ±1-step window (≈ 90 s) and is not remembered after use; Umbraco's own lockout (5 failed
-// sign-ins) and the sign-in rate limit bound guessing. Upgrade: store the last used step per user and refuse it again.
+// R-B35: a code's time step is accepted once per user — Use() remembers the last step accepted per secret (a secret belongs to
+// one user; Umbraco hands the provider the secret, not the user) and refuses that step and every earlier one, so a replayed or
+// older code fails exactly like a wrong one. Umbraco's own lockout (5 failed sign-ins) and the sign-in rate limit bound guessing.
+// ponytail: the last steps live in this process's memory (keyed by SHA-256 of the secret, one entry per user who signed in);
+// a restart forgets them, so a code seen in the 90 s before a restart could be replayed once right after it. Upgrade: a
+// column or key-value row per user (Umbraco's IKeyValueService) written in the same check.
 static class Totp
 {
+    static readonly Dictionary<string, long> lastStep = new(StringComparer.Ordinal);
+
+    public static bool Use(string? secret, string? code, DateTimeOffset now) => Use(lastStep, secret, code, now);
+
+    static bool Use(Dictionary<string, long> used, string? secret, string? code, DateTimeOffset now)
+    {
+        if (Match(secret, code, now) is not { } step) return false;
+        var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret!)));
+        lock (used)
+        {
+            if (used.TryGetValue(id, out var last) && step <= last) return false;
+            used[id] = step;
+            return true;
+        }
+    }
+
     const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     public const int Step = 30, Digits = 6;
 
@@ -1571,15 +1677,19 @@ static class Totp
     }
 
     // Spaces in the typed code are ignored; anything but 6 digits is refused before any HMAC.
-    public static bool Valid(string? secret, string? code, DateTimeOffset now)
+    public static bool Valid(string? secret, string? code, DateTimeOffset now) => Match(secret, code, now) is not null;
+
+    // The time step (counter) the code belongs to, within ±1 of now; null = wrong or malformed. All three are compared.
+    static long? Match(string? secret, string? code, DateTimeOffset now)
     {
         var typed = (code ?? "").Replace(" ", "", StringComparison.Ordinal);
-        if (typed.Length != Digits || !typed.All(char.IsAsciiDigit) || FromBase32(secret) is not { Length: >= 10 } key) return false;
+        if (typed.Length != Digits || !typed.All(char.IsAsciiDigit) || FromBase32(secret) is not { Length: >= 10 } key) return null;
         var counter = now.ToUnixTimeSeconds() / Step;
-        var ok = false;
+        long? hit = null;
         for (var d = -1; d <= 1; d++)
-            ok |= CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Code(key, counter + d)), Encoding.ASCII.GetBytes(typed));
-        return ok;
+            if (CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Code(key, counter + d)), Encoding.ASCII.GetBytes(typed)))
+                hit = counter + d;
+        return hit;
     }
 
     public static string Base32(ReadOnlySpan<byte> data)
@@ -1638,6 +1748,16 @@ static class Totp
         Expect(!Valid(secret, "050471", at.AddSeconds(2 * Step + 1)) && !Valid(secret, "050471", at.AddSeconds(-2 * Step - 1)), "outside the window");
         Expect(!Valid(secret, "05047", at) && !Valid(secret, "0504711", at) && !Valid(secret, "05047a", at) && !Valid("not base32!", "050471", at) && !Valid(null, "050471", at), "malformed input");
         Expect(FromBase32(NewSecret())!.Length == 20 && Grouped("ABCDEFGHIJ") == "ABCD EFGH IJ", "new secret");
+        // R-B35 replay: a step is used once per secret; a later step passes, an earlier one is refused; secrets are separate.
+        var used = new Dictionary<string, long>(StringComparer.Ordinal);
+        Expect(Use(used, secret, "050471", at) && !Use(used, secret, "050471", at) && !Use(used, secret, "050471", at.AddSeconds(Step)), "replay accepted");
+        var next = Code(key, at.ToUnixTimeSeconds() / Step + 1);
+        var earlier = Code(key, at.ToUnixTimeSeconds() / Step - 1);
+        Expect(Use(used, secret, next, at.AddSeconds(Step)) && !Use(used, secret, earlier, at), "step order");
+        var wrong = ((int.Parse(Code(key, at.ToUnixTimeSeconds() / Step + 5), CultureInfo.InvariantCulture) + 1) % 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
+        Expect(!Use(used, secret, wrong, at.AddSeconds(5 * Step)), "wrong code accepted");
+        Expect(Use(used, Base32(Encoding.ASCII.GetBytes("abcdefghijklmnopqrst")), Code(Encoding.ASCII.GetBytes("abcdefghijklmnopqrst"), at.ToUnixTimeSeconds() / Step), at), "secrets share a step");
+        Expect(used.Count == 2, "replay store");
     }
 }
 
@@ -1664,8 +1784,9 @@ public class SmokeTotpProvider(IUserService users) : Umbraco.Cms.Core.Security.I
             $"otpauth://totp/{label}?secret={fresh}&issuer={Uri.EscapeDataString(Issuer)}&algorithm=SHA1&digits={Totp.Digits}&period={Totp.Step}");
     }
 
-    public bool ValidateTwoFactorPIN(string secret, string token) => Totp.Valid(secret, token, DateTimeOffset.UtcNow);
-    public bool ValidateTwoFactorSetup(string secret, string token) => Totp.Valid(secret, token, DateTimeOffset.UtcNow);
+    // R-B35: both go through Totp.Use, so the setup's first code cannot be replayed at the next sign-in either.
+    public bool ValidateTwoFactorPIN(string secret, string token) => Totp.Use(secret, token, DateTimeOffset.UtcNow);
+    public bool ValidateTwoFactorSetup(string secret, string token) => Totp.Use(secret, token, DateTimeOffset.UtcNow);
 }
 
 record TwoFactorPolicy(bool Required);
