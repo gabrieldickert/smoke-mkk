@@ -112,6 +112,7 @@ builder.Services.AddSingleton<PublishedSite>();
 
 // §5.4 forms and mail queue (K5–K10).
 builder.Services.AddSingleton<FormTokens>();
+builder.Services.AddSingleton<MaintenancePass>();   // §5.17 R-B31
 builder.Services.AddSingleton<FaultSites>();
 builder.Services.AddSingleton<MailQueue>();
 builder.Services.AddHostedService<MailSender>();
@@ -134,6 +135,10 @@ builder.Services.AddRateLimiter(o =>
     // R-B28: a new wish (not a vote) has its own window instead, 3 per client IP per 24 hours (sliding, hourly segments).
     static bool WishCreate(HttpContext c) => HttpMethods.IsPost(c.Request.Method)
         && c.Request.Path.Equals("/api/product-wishes", StringComparison.OrdinalIgnoreCase);
+    // §5.17 Maintenance mode (R-B31): the public pass check gets the forms limiter's shape in its own partitions — per client IP
+    // 30 per 10 minutes (Nuxt checks a passing editor's cookie at most once a minute per token, and in dev every check comes
+    // from Nuxt's one address), then 60 per minute in total.
+    static bool PassCheck(HttpContext c) => HttpMethods.IsGet(c.Request.Method) && c.Request.Path.StartsWithSegments("/api/maintenance-pass");
     static bool LoginPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method)
         && c.Request.Path.Equals("/umbraco/management/api/v1/security/back-office/login", StringComparison.OrdinalIgnoreCase);
     static RateLimitPartition<string> PerIp(string key, int permits, int segments = 10, TimeSpan? window = null) =>
@@ -144,9 +149,10 @@ builder.Services.AddRateLimiter(o =>
             FormPost(c) ? PerIp("ip " + c.Connection.RemoteIpAddress, 5) :
             WishCreate(c) ? PerIp("wish create ip " + c.Connection.RemoteIpAddress, 3, 24, TimeSpan.FromHours(24)) :
             WishPost(c) ? PerIp("wish ip " + c.Connection.RemoteIpAddress, 5) :
+            PassCheck(c) ? PerIp("pass ip " + c.Connection.RemoteIpAddress, 30) :
             LoginPost(c) ? PerIp("login " + c.Connection.RemoteIpAddress, 10) : RateLimitPartition.GetNoLimiter("")),
-        PartitionedRateLimiter.Create<HttpContext, string>(c => !FormPost(c) && !WishPost(c) ? RateLimitPartition.GetNoLimiter("") :
-            RateLimitPartition.GetFixedWindowLimiter("route " + (WishPost(c) ? "product-wishes" : Forms.KindOf(c.Request.Path)),
+        PartitionedRateLimiter.Create<HttpContext, string>(c => !FormPost(c) && !WishPost(c) && !PassCheck(c) ? RateLimitPartition.GetNoLimiter("") :
+            RateLimitPartition.GetFixedWindowLimiter("route " + (PassCheck(c) ? "maintenance-pass" : WishPost(c) ? "product-wishes" : Forms.KindOf(c.Request.Path)),
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
 });
 // The client IP behind Nuxt (PM decision, R-B4): X-Forwarded-For, one hop, and only from a peer that
@@ -253,6 +259,7 @@ static void SelfChecks()
     PreviewUrls.Check();          // §5.5 token sign/verify
     TrackingCode.Check();         // §5.11 line rules the frontend re-applies
     SiteColors.Check();           // §5.17 R-B30 contrast maths and floors
+    MaintenancePass.Check();      // §5.17 R-B31 pass token: valid, expired, tampered, other purpose
     Mail.Check();                 // §5.4 subject sanitising, address check, retry schedule
     Vendon.CheckAvailability();   // B12 traffic light against the Lastenheft cases
     VendonSync.Check();           // §5.7 address parse, [NN]/label, slug rule
@@ -372,6 +379,10 @@ void MapApi(IEndpointRouteBuilder api)
 
     // §5.4 forms (Pflichtenheft K1–K10). The token is the K8 spam check: a signed issue time, valid 3 s … 24 h after issue.
     api.MapGet("/api/forms/token", (FormTokens tokens) => Results.Ok(new FormTokenDto(tokens.Issue()))).AddEndpointFilter(NoStore);
+
+    // §5.17 Maintenance mode (R-B31): 204 valid pass · 404 invalid, tampered or expired. No body, no-store, rate-limited above.
+    api.MapGet("/api/maintenance-pass/{token}", (string token, MaintenancePass passes) =>
+        passes.Valid(token) ? Results.NoContent() : Results.NotFound()).AddEndpointFilter(NoStore);
 
     // K3 select lists: every location and machine, unpublished included (a hidden machine can still be reported); 60 s cache.
     api.MapGet("/api/forms/fault-locations", (FaultSites faults) => Results.Ok(faults.Get()));
@@ -843,6 +854,54 @@ class FormFields(JsonElement body)
         if (e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var n)) return n;
         Fail(field, "invalid");
         return null;
+    }
+}
+
+// docs/PLAN.md §5.17 "Maintenance mode" (R-B31): the pass that lets a backoffice user see the site while maintenanceMode is on.
+// Token = Data Protection over {userKey, expiresUtc} (JSON), purpose SmokeMkk.MaintenancePass, valid 8 h. Protect() output is
+// base64url, so it travels in a path segment and a query string unescaped. Not single-use; the expiry bounds it.
+// ponytail: keys are Data Protection's own (a restart of a container without persisted keys ends every pass — the editor
+// clicks "Website ansehen" again); the pass travels once in a URL (Nuxt strips it with a 302). Upgrade: a one-time code.
+class MaintenancePass(IDataProtectionProvider protection)
+{
+    public const string Purpose = "SmokeMkk.MaintenancePass";
+    public static readonly TimeSpan Lifetime = TimeSpan.FromHours(8);
+    record Payload(Guid UserKey, DateTime ExpiresUtc);
+    readonly IDataProtector protector = protection.CreateProtector(Purpose);
+
+    public string Issue(Guid userKey) => Issue(protector, userKey, DateTime.UtcNow + Lifetime);
+    public bool Valid(string? token) => Valid(protector, token, DateTime.UtcNow);
+
+    static string Issue(IDataProtector p, Guid userKey, DateTime expiresUtc) =>
+        p.Protect(System.Text.Json.JsonSerializer.Serialize(new Payload(userKey, expiresUtc)));
+
+    static bool Valid(IDataProtector p, string? token, DateTime now)
+    {
+        if (string.IsNullOrEmpty(token) || token.Length > 1024) return false;
+        try
+        {
+            var payload = System.Text.Json.JsonSerializer.Deserialize<Payload>(p.Unprotect(token));
+            return payload is not null && payload.UserKey != Guid.Empty && payload.ExpiresUtc > now;
+        }
+        catch (Exception e) when (e is CryptographicException or System.Text.Json.JsonException or FormatException) { return false; }
+    }
+
+    // Startup self-check with an ephemeral key ring: a fresh pass is valid, one past its expiry is not, a changed character
+    // is not, and a token of another purpose (the forms token's) is not.
+    public static void Check()
+    {
+        void Expect(bool ok, string what) { if (!ok) throw new InvalidOperationException($"Maintenance pass self-check failed: {what}."); }
+        var provider = new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider();
+        var p = provider.CreateProtector(Purpose);
+        var now = DateTime.UtcNow;
+        var token = Issue(p, Guid.NewGuid(), now + Lifetime);
+        Expect(Valid(p, token, now) && Valid(p, token, now + Lifetime - TimeSpan.FromMinutes(1)), "fresh pass refused");
+        Expect(!Valid(p, token, now + Lifetime + TimeSpan.FromSeconds(1)), "expired pass accepted");
+        var i = token.Length / 2;
+        Expect(!Valid(p, token[..i] + (token[i] == 'A' ? 'B' : 'A') + token[(i + 1)..], now), "tampered pass accepted");
+        Expect(!Valid(p, provider.CreateProtector("SmokeMkk.Forms.Token.v1").Protect(System.Text.Json.JsonSerializer.Serialize(new Payload(Guid.NewGuid(), now + Lifetime))), now),
+            "other purpose accepted");
+        Expect(!Valid(p, Issue(p, Guid.Empty, now + Lifetime), now) && !Valid(p, "", now) && !Valid(p, null, now), "empty pass accepted");
     }
 }
 
@@ -1329,6 +1388,34 @@ public class VendonSyncController : Umbraco.Cms.Api.Management.Controllers.Manag
         Ok((HttpContext.RequestServices.GetService<VendonSync>()?.UnassignedMachines() ?? [])
             .Select(u => new UnassignedMachineDto(u.Number, u.Name, u.Address)).ToList());
 }
+
+// docs/PLAN.md §5.17 "Maintenance mode" (R-B31): POST /umbraco/management/api/v1/smoke/maintenance-pass → 200 {"url":
+// "<site>/?smk_pass=<token>"} for the signed-in backoffice user (any, Administrator and Redakteur; no token → 401). <site> =
+// SITE_URL (Smoke:SiteUrl) when set, else this request's origin (after the forwarded headers: through Nuxt's /umbraco proxy
+// that is the site; straight on :5000 it is :5000). Logs the user key only, never the token. Issued whether or not the switch
+// is on (the dashboard shows the button only while it is).
+[Asp.Versioning.ApiVersion("1.0")]
+[Microsoft.AspNetCore.Mvc.ApiExplorerSettings(GroupName = "Smoke")]
+[Umbraco.Cms.Api.Management.Routing.VersionedApiBackOfficeRoute("smoke")]
+public class MaintenancePassController : Umbraco.Cms.Api.Management.Controllers.ManagementApiControllerBase
+{
+    [Microsoft.AspNetCore.Mvc.HttpPost("maintenance-pass")]
+    public Microsoft.AspNetCore.Mvc.IActionResult Issue()
+    {
+        var services = HttpContext.RequestServices;
+        if (services.GetRequiredService<Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor>().BackOfficeSecurity?.CurrentUser is not { } user)
+            return Unauthorized();
+        var site = services.GetRequiredService<IConfiguration>()["Smoke:SiteUrl"]?.Trim().TrimEnd('/');
+        if (string.IsNullOrEmpty(site) || !Uri.TryCreate(site, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https"))
+            site = $"{Request.Scheme}://{Request.Host}";
+        var token = services.GetRequiredService<MaintenancePass>().Issue(user.Key);
+        services.GetRequiredService<ILoggerFactory>().CreateLogger("SmokeMkk.Cms.MaintenancePass")
+            .LogInformation("Maintenance pass issued for user {UserKey}.", user.Key);
+        return Ok(new MaintenancePassDto($"{site}/?smk_pass={token}"));
+    }
+}
+
+record MaintenancePassDto(string Url);   // POST …/smoke/maintenance-pass
 
 // docs/PLAN.md §5.17 B12 (R-B27): GET /umbraco/management/api/v1/smoke/product-wishes/ranking → 200 [{key, name, votes,
 // published}] for the "Produktwünsche" dashboard: every productWish not in the recycle bin (unpublished ones too, so editors see
