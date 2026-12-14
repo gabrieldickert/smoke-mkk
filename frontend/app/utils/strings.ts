@@ -203,7 +203,11 @@ export const strings = {
   'wish.voted': 'Gemerkt',
   // §6 Preview (R-F5): the fixed badge while unpublished content is shown, and its exit link.
   'preview.badge': 'Vorschau: Du siehst unveröffentlichte Inhalte.',
-  'preview.exit': 'Vorschau beenden',
+  'preview.exit': 'Vorschau beenden', // also the maintenance bar's exit link (§5.17 R-F19)
+  // §5.17 maintenance mode (R-F19); the page text is settings.maintenanceText when set.
+  'maintenance.title': 'Wir sind gleich wieder da',
+  'maintenance.text': 'Wir arbeiten gerade an der Website. Schau bald wieder vorbei.',
+  'maintenance.bar': 'Wartungsmodus aktiv – nur du siehst die Website.',
 } as const
 
 // Splits a §6 template around one `{…}` placeholder, so the part inside can be rendered as a link

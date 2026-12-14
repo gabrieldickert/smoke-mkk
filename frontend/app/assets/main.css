@@ -129,7 +129,7 @@
   --ring: var(--logo-pink); /* 4.4:1 on background, 3.9:1 on card (non-text ≥ 3:1) */
   --success: #4ade80;
   --warning: #fbbf24;
-  --glow: rgb(196 81 143 / 0.45); /* Pink: map tooltips, age gate */
+  --glow: color-mix(in srgb, var(--logo-pink) 45%, transparent); /* Pink (follows the editor's accent, R-F18): map tooltips, age gate */
   --map-tint: #262e63; /* Blue, mix-blend-mode: color over the grey tiles */
   /* Map pins on the lighter map (F18 rules, F34 colours): deep fills ≥ 3:1 against the blue-grey
      land (measured values in the .map-brand comment below); the bright CI hue is in the glow. */

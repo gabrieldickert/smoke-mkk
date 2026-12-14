@@ -94,6 +94,17 @@ export interface SettingsContent {
   // both run only after consent (analytics.ts). "" / {} = nothing to inject.
   scriptVars: Record<string, string>
   customScript: string
+  maintenanceMode: boolean // §5.17 R-F19
+  maintenanceText: string // "" = the §5.17 default text
+  // §5.17 R-F18: the editor's brand colours, `#RRGGBB` or null (= CI default from main.css).
+  colors: SiteColors
+}
+
+export interface SiteColors {
+  accent: string | null
+  second: string | null
+  background: string | null
+  card: string | null
 }
 
 export interface LegalContent {

@@ -165,6 +165,11 @@ function scriptVars(raw: unknown, gaMeasurementId: string): Record<string, strin
 // (the content route strips them).
 export type ServerSettings = SettingsContent & { scriptDomains: string[] }
 
+// §5.17 R-F18: Eye Dropper Color Picker values; only `#RRGGBB` passes (it goes into a <style>
+// block), anything else counts as unset (the CI default stays).
+const HEX = /^#[0-9a-f]{6}$/i
+const hex = (v: unknown) => (typeof v === 'string' && HEX.test(v.trim()) ? v.trim() : null)
+
 function mapSettings(item: Item | undefined, children: Item[]): ServerSettings {
   const p = item?.properties ?? {}
   const ga = str(p.gaMeasurementId).trim()
@@ -181,6 +186,15 @@ function mapSettings(item: Item | undefined, children: Item[]): ServerSettings {
     scriptVars: scriptVars(p.scriptVariables, ga),
     customScript: script.trim() && script.length <= SCRIPT_MAX ? script : '',
     scriptDomains: [...new Set(lines(p.scriptDomains).filter((h) => SCRIPT_HOST.test(h)))],
+    // §5.17 R-F19: the gate (server/middleware/maintenance.ts) reads the switch; the page the text.
+    maintenanceMode: p.maintenanceMode === true,
+    maintenanceText: str(p.maintenanceText).trim(),
+    colors: {
+      accent: hex(p.colorAccent),
+      second: hex(p.colorSecond),
+      background: hex(p.colorBackground),
+      card: hex(p.colorCard),
+    },
   }
 }
 

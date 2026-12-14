@@ -5,8 +5,9 @@
 // would also swallow /api/_content/** (Nitro drops `proxy: false` on the narrower rule).
 // Only the §5 paths are forwarded, so /api/_content/** stays with Nitro. §5.4 (R4): /api/forms/**
 // (token, fault-locations, POST /api/forms/{kind}); /health/mail is for monitoring, not the browser.
-// §5.17 B12 (R-F16): /api/product-wishes and /api/product-wishes/{key}/vote.
-const FORWARD = /^\/(?:api\/(?:(?:locations|search)(?:\?|$)|machines\/|forms\/|product-wishes(?:[/?]|$))|umbraco(?:[/?]|$)|media\/|App_Plugins\/)/
+// §5.17 B12 (R-F16): /api/product-wishes and /api/product-wishes/{key}/vote. §5.17 R-F19:
+// /api/maintenance-pass/{token} (the gate itself calls Umbraco directly).
+const FORWARD = /^\/(?:api\/(?:(?:locations|search)(?:\?|$)|machines\/|forms\/|product-wishes(?:[/?]|$)|maintenance-pass\/)|umbraco(?:[/?]|$)|media\/|App_Plugins\/)/
 
 export default defineEventHandler((event) => {
   if (!FORWARD.test(event.path)) return
