@@ -304,6 +304,9 @@ public static class Seeder
                 n.SetValue("stockLowPercent", 45);
                 n.SetValue("staleMinutes", 30);
                 n.SetValue("ageGateEnabled", true);
+                // §5.17 (R-B33): the CI colours prefilled, so the eye dropper shows the live theme.
+                foreach (var (alias, _, hex) in SiteColors.Fields)
+                    if (n.HasProperty(alias)) n.SetValue(alias, hex);
             });
         var list = content.Count("locationList") == 0
             ? Create("Standorte", "locationList", null, _ => { })
@@ -626,6 +629,42 @@ public class HomeWishSectionStep(IMigrationContext context, IContentService cont
         }
         RebuildCache = true;
         log.LogInformation("Home wish section: block appended to home {Id} (published: {Published}).", home.Id, publish);
+        return Task.CompletedTask;
+    }
+}
+
+// §5.17 (R-B33) "site-colors-1" in the SmokeMkk.SiteColors migration plan (Mail.MigrateAsync), once per database: writes
+// the CI default into each empty colour field of `settings`, so the eye dropper shows the live colours (empty still means
+// the default, so the site looks the same). Same publish rule as HomeWishSectionStep: published without pending edits →
+// published; a pending draft or never published → saved only. Fresh install: no `settings` yet, the seeder writes them.
+public class SiteColorsStep(IMigrationContext context, IContentService content, ILogger<SiteColorsStep> log) : AsyncMigrationBase(context)
+{
+    const int SuperUser = -1;
+
+    protected override Task MigrateAsync()
+    {
+        if (content.GetRootContent().FirstOrDefault(c => c.ContentType.Alias == "settings") is not { } settings)
+        {
+            log.LogInformation("Site colours: no settings node yet; the seeder creates it.");
+            return Task.CompletedTask;
+        }
+        var publish = settings.Published && !settings.Edited;
+        var filled = 0;
+        foreach (var (alias, _, hex) in SiteColors.Fields)
+            if (string.IsNullOrWhiteSpace(settings.GetValue<string>(alias))) { settings.SetValue(alias, hex); filled++; }
+        if (filled == 0)
+        {
+            log.LogInformation("Site colours: settings {Id} has all four colours; nothing written.", settings.Id);
+            return Task.CompletedTask;
+        }
+        content.Save(settings, SuperUser);
+        if (publish)
+        {
+            var result = content.Publish(settings, ["*"], SuperUser);
+            if (!result.Success) throw new InvalidOperationException($"Site colours: publishing settings failed: {result.Result}.");
+        }
+        RebuildCache = true;
+        log.LogInformation("Site colours: {Count} defaults written to settings {Id} (published: {Published}).", filled, settings.Id, publish);
         return Task.CompletedTask;
     }
 }

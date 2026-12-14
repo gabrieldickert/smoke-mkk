@@ -1238,6 +1238,8 @@ static class SiteColors
         Expect(Math.Abs(Ratio("#edecec", "#12182a") - 14.969) < 0.01, "CI pair ratio");
         Expect(Math.Abs(Ratio("#ffffff", "#000000") - 21) < 1e-9 && Math.Abs(Ratio("#000000", "#ffffff") - 21) < 1e-9, "black/white ratio");
         Expect(Problem([null, "", null, null]) is null && Problem(["#C4518F", "#6d88c2", "#12182a", "#142034"]) is null, "defaults refused");
+        // R-B33: the defaults are what the seeder and site-colors-1 store, so they must be stored-form "#rrggbb" and pass.
+        Expect(Fields.All(f => Normalize(f.Default) == f.Default && Hex.IsMatch(f.Default)) && Problem(Fields.Select(f => f.Default).ToArray()) is null, "defaults not stored form");
         Expect(Problem([null, null, "#777777", null])?.Contains("Text auf Seitenhintergrund") == true, "weak background accepted");
         Expect(Problem(["#3a3f5a", null, null, null])?.Contains("Akzentfarbe auf Seitenhintergrund hat 1,7:1, nötig sind 3:1") == true, "weak accent accepted");
         Expect(Problem(["#c4518", null, null, null]) is not null && Problem([null, "rgb(0,0,0)", null, null]) is not null, "bad format accepted");

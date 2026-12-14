@@ -182,6 +182,19 @@ static class Mail
         votes.From(string.Empty).To<CreateProductWishVote>("product-wish-vote-1");
         await new Upgrader(votes).ExecuteAsync(services.GetRequiredService<IMigrationPlanExecutor>(),
             services.GetRequiredService<ICoreScopeProvider>(), keyValues);
+
+        // §5.17 (R-B33): the CI colours prefilled in `settings` (SiteColorsStep in Seeder.cs), its own plan. Postponed like the
+        // home steps until uSync has created the colour properties, so a failed import retries on the next start.
+        if (types.Get("settings")?.PropertyTypeExists(SiteColors.Fields[0].Alias) == true)
+        {
+            var colors = new MigrationPlan("SmokeMkk.SiteColors");
+            colors.From(string.Empty).To<SiteColorsStep>("site-colors-1");
+            await new Upgrader(colors).ExecuteAsync(services.GetRequiredService<IMigrationPlanExecutor>(),
+                services.GetRequiredService<ICoreScopeProvider>(), keyValues);
+        }
+        else
+            services.GetRequiredService<ILoggerFactory>().CreateLogger("SmokeMkk.Cms.SiteColors")
+                .LogWarning("Site colours step postponed: settings colour properties missing; is the uSync import done?");
     }
 
     // §5.4: every control character (CR, LF, tab and the rest) and the Unicode line/paragraph separators become a space, so a

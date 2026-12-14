@@ -15,14 +15,22 @@ const { data: settings } = await useContent('settings')
 // specificity as `:root`), so the override wins whatever order the head renders the two in.
 // Values are `#RRGGBB` only (checked in the settings mapper), so nothing else reaches the CSS.
 const TOKENS = { accent: ['--logo-pink'], second: ['--logo-blue'], background: ['--background'], card: ['--card', '--popover'] } as const
+// §5.17 R-F20: the backend prefills the CI colours; a value equal to its default counts as unset,
+// so the prefilled settings leave the site pixel-identical (no style tag at all).
+const CI_DEFAULTS = { accent: '#c4518f', second: '#6d88c2', background: '#12182a', card: '#142034' } as const
 const colorCss = computed(() => {
   const c = settings.value?.colors
-  const decls: string[] = c
-    ? (Object.keys(TOKENS) as (keyof typeof TOKENS)[]).flatMap((k) => (c[k] ? TOKENS[k].map((t) => `${t}:${c[k]}`) : []))
-    : []
-  // §5.17 (PM after R-F18): the navy-derived tokens follow only when the background is set, so an
-  // empty field keeps the CI look exact. Formulas verbatim from §5.17.
-  const bg = c?.background
+  const set = (k: keyof typeof TOKENS) => {
+    const v = c?.[k]
+    return v && v.toLowerCase() !== CI_DEFAULTS[k] ? v : null
+  }
+  const decls = (Object.keys(TOKENS) as (keyof typeof TOKENS)[]).flatMap((k) => {
+    const v = set(k)
+    return v ? TOKENS[k].map((t) => `${t}:${v}`) : []
+  })
+  // §5.17 (PM after R-F18): the navy-derived tokens follow only when the background is set (and,
+  // R-F20, differs from the CI default), so the CI look stays exact. Formulas verbatim from §5.17.
+  const bg = set('background')
   if (bg) {
     const blue = (pct: number) => `color-mix(in srgb, ${bg} ${pct}%, var(--logo-blue))`
     const white = (pct: number) => `color-mix(in srgb, ${bg} ${pct}%, white)`
