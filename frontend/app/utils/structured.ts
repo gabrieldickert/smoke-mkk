@@ -35,8 +35,10 @@ export function structuredData(
   origin: string,
   locations: Location[],
   categoryNames: string[],
-  instagramUrl: string,
+  socialUrls: string[],
 ): string {
+  // R-F23: every non-empty https social URL (Instagram, TikTok).
+  const sameAs = socialUrls.filter((u) => /^https:\/\//.test(u))
   const org = `${origin}/#organization`
   const catalog = categoryNames.length
     ? {
@@ -51,7 +53,7 @@ export function structuredData(
       name: 'Smoke MKK',
       url: `${origin}/`,
       logo: `${origin}/logo.png`,
-      ...(/^https:\/\//.test(instagramUrl) ? { sameAs: [instagramUrl] } : {}),
+      ...(sameAs.length ? { sameAs } : {}),
     },
     ...locations.map((l) => ({
       '@type': 'Store',

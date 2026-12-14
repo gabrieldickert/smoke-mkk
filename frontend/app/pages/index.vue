@@ -102,7 +102,7 @@ useHead({
               origin,
               locations.value,
               (categories.value ?? []).filter((c) => c.inMetadata).map((c) => c.name),
-              settings.value?.instagramUrl ?? '',
+              [settings.value?.instagramUrl ?? '', settings.value?.tiktokUrl ?? ''],
             ),
           },
         ]

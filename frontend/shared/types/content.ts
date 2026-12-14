@@ -84,6 +84,7 @@ export interface NavLink {
 
 export interface SettingsContent {
   instagramUrl: string
+  tiktokUrl: string // R-F23, https only (mapper); '' = no link
   contactEmail: string
   footerClaim: string
   gaMeasurementId: string

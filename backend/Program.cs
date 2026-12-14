@@ -1460,8 +1460,8 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
                     return;
                 }
             }
-            // R-B35: the Instagram link is empty or https://, the contact address empty or one Mail.ValidAddress accepts.
-            if (LinkProblem(node.GetValue<string>("instagramUrl"), node.GetValue<string>("contactEmail")) is { } linkMessage)
+            // R-B35/R-B36: the Instagram and TikTok links are empty or https://, the contact address empty or one Mail.ValidAddress accepts.
+            if (LinkProblem(node.GetValue<string>("instagramUrl"), node.GetValue<string>("contactEmail"), node.GetValue<string>("tiktokUrl")) is { } linkMessage)
             {
                 notification.CancelOperation(new Umbraco.Cms.Core.Events.EventMessage("Einstellungen", linkMessage, Umbraco.Cms.Core.Events.EventMessageType.Error));
                 return;
@@ -1469,15 +1469,18 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
         }
     }
 
-    // R-B35: instagramUrl and contactEmail, the §9.1 R-B35 messages; null when both are valid (empty counts as valid).
+    // R-B35/R-B36: instagramUrl, tiktokUrl and contactEmail, the §9.1 R-B35 messages; null when all are valid (empty counts as valid).
     public const string HttpsOnly = "Bitte gib einen Link an, der mit https:// beginnt.";
     public const string BadAddress = "Bitte gib eine gültige E-Mail-Adresse an.";
-    public static string? LinkProblem(string? instagramUrl, string? contactEmail)
+    public static string? LinkProblem(string? instagramUrl, string? contactEmail, string? tiktokUrl = null)
     {
-        var url = (instagramUrl ?? "").Trim();
-        if (url.Length > 0 && !(url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Length > 0))
-            return HttpsOnly;
+        foreach (var raw in new[] { instagramUrl, tiktokUrl })
+        {
+            var url = (raw ?? "").Trim();
+            if (url.Length > 0 && !(url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Length > 0))
+                return HttpsOnly;
+        }
         var email = (contactEmail ?? "").Trim();
         return email.Length > 0 && !Mail.ValidAddress(email) ? BadAddress : null;
     }
@@ -1521,6 +1524,8 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
         Expect(LinkProblem(null, null) is null && LinkProblem(" ", "") is null && LinkProblem("https://www.instagram.com/smoke.mkk", "info@smokemkk.de") is null, "valid links refused");
         Expect(LinkProblem("javascript:alert(1)", null) == HttpsOnly && LinkProblem("http://x", null) == HttpsOnly && LinkProblem("https://", null) == HttpsOnly
             && LinkProblem("//instagram.com/x", null) == HttpsOnly && LinkProblem("data:text/html,https://x", null) == HttpsOnly, "bad link accepted");
+        Expect(LinkProblem(null, null, "https://www.tiktok.com/@smokemkk") is null && LinkProblem(null, null, "http://x") == HttpsOnly
+            && LinkProblem("https://www.instagram.com/smoke.mkk", null, "javascript:alert(1)") == HttpsOnly, "tiktok link check");
         Expect(LinkProblem(null, "no address") == BadAddress && LinkProblem(null, "a@b.de\r\nBcc: c@d.de") == BadAddress && LinkProblem(null, "max@localhost") == BadAddress, "bad address accepted");
     }
 }

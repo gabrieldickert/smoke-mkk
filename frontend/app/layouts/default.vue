@@ -22,6 +22,8 @@ const banner = computed(() => (Array.isArray(banners.value) ? banners.value : []
 const { data: preview } = await useContent('preview')
 const previewActive = computed(() => preview.value?.active === true)
 const instagram = computed(() => settings.value?.instagramUrl || null)
+// R-F23: undefined until the backend sends the field (R-B36) -> no link.
+const tiktok = computed(() => settings.value?.tiktokUrl || null)
 const email = computed(() => settings.value?.contactEmail || null)
 // §5.5: no analytics while previewing — GA counts as unset (no banner, no gtag, track() no-ops).
 const GA_ID = computed(() => (previewActive.value ? null : gaId(settings.value?.gaMeasurementId)))
@@ -154,6 +156,28 @@ function toTop(e: MouseEvent) {
               <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
               <circle cx="12" cy="12" r="4" />
               <circle cx="17.2" cy="6.8" r="0.6" fill="currentColor" />
+            </svg>
+          </a>
+          <a
+            v-if="tiktok"
+            :href="tiktok"
+            target="_blank"
+            rel="noopener"
+            :aria-label="S['header.tiktok']"
+            class="hidden size-11 place-items-center rounded-full text-foreground transition-colors duration-200 hover:text-secondary sm:grid"
+          >
+            <svg
+              class="size-6"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M13.5 4v11.5a3.5 3.5 0 1 1-3.5-3.5" />
+              <path d="M13.5 4c.3 2.7 2.2 4.6 5 4.8" />
             </svg>
           </a>
           <NuxtLink to="/" class="nav-link hidden sm:inline-flex" @click="toTop">{{ S['header.home'] }}</NuxtLink>
@@ -309,7 +333,7 @@ function toTop(e: MouseEvent) {
             <span v-if="claim.tail" class="whitespace-nowrap">{{ claim.tail }}</span>
           </p>
           <div class="mt-6 flex flex-wrap items-center justify-center gap-x-4 sm:mt-10 sm:gap-x-6">
-            <!-- F47: Instagram first, as in the header; DOM order = visual order = Tab order. -->
+            <!-- F47: Instagram first (R-F23: TikTok right after), as in the header; DOM order = visual order = Tab order. -->
             <a
               v-if="instagram"
               :href="instagram"
@@ -330,6 +354,28 @@ function toTop(e: MouseEvent) {
                 <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
                 <circle cx="12" cy="12" r="4" />
                 <circle cx="17.2" cy="6.8" r="0.6" fill="currentColor" />
+              </svg>
+            </a>
+            <a
+              v-if="tiktok"
+              :href="tiktok"
+              target="_blank"
+              rel="noopener"
+              :aria-label="S['header.tiktok']"
+              class="grid size-11 place-items-center rounded-full transition-colors duration-200 hover:text-secondary"
+            >
+              <svg
+                class="size-[1.875rem]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M13.5 4v11.5a3.5 3.5 0 1 1-3.5-3.5" />
+                <path d="M13.5 4c.3 2.7 2.2 4.6 5 4.8" />
               </svg>
             </a>
             <NuxtLink to="/datenschutz" class="footer-link">{{ S['footer.privacy'] }}</NuxtLink>

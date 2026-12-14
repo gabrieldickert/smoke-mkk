@@ -166,7 +166,7 @@ export default class SmokeWelcomeDashboard extends UmbLitElement {
           <ul>
             <li>Startseite – Texte und Abschnitte bearbeiten, Reihenfolge per Ziehen ändern.</li>
             <li>Standorte – Notiz, Zugang und Foto je Standort. Adresse und Automaten kommen aus Vendon.</li>
-            <li>Einstellungen – Instagram, E-Mail, Ampel-Schwelle, Altersabfrage.</li>
+            <li>Einstellungen – Instagram, TikTok, E-Mail, Ampel-Schwelle, Altersabfrage.</li>
             <li>Bestände, Preise und Produktnamen änderst du in Vendon Cloud, nicht hier.</li>
           </ul>
           <a href="/" target="_blank" rel="noopener">Website öffnen</a>

@@ -12,6 +12,7 @@ export const strings = {
   'header.home': 'Home',
   'header.contact': 'Kontakt',
   'header.instagram': 'Instagram',
+  'header.tiktok': 'TikTok',
   'header.locations': 'Standorte',
   'header.menu': 'Menü', // §5.10 (R-F8): aria-label of the small-screen menu button for the editor header links
   'slider.prev': 'Vorheriges Produkt',

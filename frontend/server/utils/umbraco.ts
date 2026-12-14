@@ -169,7 +169,7 @@ export type ServerSettings = SettingsContent & { scriptDomains: string[] }
 // block), anything else counts as unset (the CI default stays).
 const HEX = /^#[0-9a-f]{6}$/i
 const hex = (v: unknown) => (typeof v === 'string' && HEX.test(v.trim()) ? v.trim() : null)
-// R-F22 (security audit Low): both go into an href (Instagram link, `mailto:`), so only an https URL
+// R-F22 (security audit Low): all go into an href (Instagram and TikTok links, `mailto:`), so only an https URL
 // and a plain address pass; anything else renders as unset (no link).
 const HTTPS_URL = /^https:\/\/[^\s]+$/i
 const EMAIL = /^[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/i
@@ -181,6 +181,7 @@ function mapSettings(item: Item | undefined, children: Item[]): ServerSettings {
   const script = str(p.customScript)
   return {
     instagramUrl: match(p.instagramUrl, HTTPS_URL),
+    tiktokUrl: match(p.tiktokUrl, HTTPS_URL),
     contactEmail: match(p.contactEmail, EMAIL),
     footerClaim: str(p.footerClaim),
     gaMeasurementId: ga,
