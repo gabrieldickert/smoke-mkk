@@ -252,6 +252,7 @@ static void SelfChecks()
 {
     PreviewUrls.Check();          // §5.5 token sign/verify
     TrackingCode.Check();         // §5.11 line rules the frontend re-applies
+    SiteColors.Check();           // §5.17 R-B30 contrast maths and floors
     Mail.Check();                 // §5.4 subject sanitising, address check, retry schedule
     Vendon.CheckAvailability();   // B12 traffic light against the Lastenheft cases
     VendonSync.Check();           // §5.7 address parse, [NN]/label, slug rule
@@ -1101,6 +1102,89 @@ class PreviewUrls(IConfiguration config, Microsoft.Extensions.Options.IOptionsMo
     }
 }
 
+// docs/PLAN.md §5.17 "Website colours" (R-B30): the four `settings` colours. Empty = the CI default, applied before the
+// check; a value must be #RRGGBB (stored lower case). Floors per WCAG 2.x relative luminance: Off White text on the page
+// background and on boxes >= 4.5:1, accent and second colour on the background >= 3:1, the dark button text on the accent
+// >= 3:1. Checked in TrackingCode.Handle (the settings saving handler), so a save and a publish are both refused.
+static class SiteColors
+{
+    public static readonly (string Alias, string Label, string Default)[] Fields =
+    [
+        ("colorAccent", "Akzentfarbe", "#c4518f"),
+        ("colorSecond", "Zweitfarbe", "#6d88c2"),
+        ("colorBackground", "Seitenhintergrund", "#12182a"),
+        ("colorCard", "Boxen", "#142034"),
+    ];
+    const string OffWhite = "#edecec", ButtonText = "#12101e";
+    static readonly Regex Hex = new("^#[0-9a-fA-F]{6}$", RegexOptions.CultureInvariant);
+    static readonly CultureInfo German = CultureInfo.GetCultureInfo("de-DE");
+
+    // "#RRGGBB" in any case → lower case; anything else unchanged (null for empty).
+    public static string? Normalize(string? value)
+    {
+        var v = value?.Trim();
+        if (string.IsNullOrEmpty(v)) return null;
+        return Hex.IsMatch(v) ? v.ToLowerInvariant() : value;
+    }
+
+    public static double Luminance(string hex)
+    {
+        double Channel(int i)
+        {
+            var c = Convert.ToInt32(hex.Substring(i, 2), 16) / 255.0;
+            return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Channel(1) + 0.7152 * Channel(3) + 0.0722 * Channel(5);
+    }
+
+    public static double Ratio(string a, string b)
+    {
+        double la = Luminance(a), lb = Luminance(b);
+        return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+    }
+
+    // values in Fields order; the first problem as a German sentence, or null.
+    public static string? Problem(string?[] values)
+    {
+        var c = new string[Fields.Length];
+        for (var i = 0; i < Fields.Length; i++)
+        {
+            var v = Normalize(values[i]) ?? Fields[i].Default;
+            // ponytail: format message not in §6 (the eye dropper only produces #rrggbb; reachable via the API only).
+            if (!Hex.IsMatch(v)) return $"{Fields[i].Label}: Bitte eine Farbe im Format #RRGGBB angeben.";
+            c[i] = v;
+        }
+        (string Pair, string Fore, string Back, double Min)[] pairs =
+        [
+            ("Text auf Seitenhintergrund", OffWhite, c[2], 4.5),
+            ("Text auf Boxen", OffWhite, c[3], 4.5),
+            ("Akzentfarbe auf Seitenhintergrund", c[0], c[2], 3),
+            ("Zweitfarbe auf Seitenhintergrund", c[1], c[2], 3),
+            ("Buttontext auf Akzentfarbe", ButtonText, c[0], 3),
+        ];
+        foreach (var (pair, fore, back, min) in pairs)
+        {
+            var ratio = Ratio(fore, back);
+            if (ratio < min)   // shown rounded down, so a refused 4.49 never reads "4,5:1"
+                return $"Diese Farbe ist zu schwach für gut lesbaren Text: {pair} hat {(Math.Floor(ratio * 10) / 10).ToString("0.#", German)}:1, nötig sind {min.ToString("0.#", German)}:1.";
+        }
+        return null;
+    }
+
+    // Startup self-check: the CI pair #edecec/#12182a = 14.97:1, the extremes 21:1, defaults pass, weak pairs refused.
+    public static void Check()
+    {
+        void Expect(bool ok, string what) { if (!ok) throw new InvalidOperationException($"Site colours self-check failed: {what}."); }
+        Expect(Math.Abs(Ratio("#edecec", "#12182a") - 14.969) < 0.01, "CI pair ratio");
+        Expect(Math.Abs(Ratio("#ffffff", "#000000") - 21) < 1e-9 && Math.Abs(Ratio("#000000", "#ffffff") - 21) < 1e-9, "black/white ratio");
+        Expect(Problem([null, "", null, null]) is null && Problem(["#C4518F", "#6d88c2", "#12182a", "#142034"]) is null, "defaults refused");
+        Expect(Problem([null, null, "#777777", null])?.Contains("Text auf Seitenhintergrund") == true, "weak background accepted");
+        Expect(Problem(["#3a3f5a", null, null, null])?.Contains("Akzentfarbe auf Seitenhintergrund hat 1,7:1, nötig sind 3:1") == true, "weak accent accepted");
+        Expect(Problem(["#c4518", null, null, null]) is not null && Problem([null, "rgb(0,0,0)", null, null]) is not null, "bad format accepted");
+        Expect(Normalize(" #ABCDEF ") == "#abcdef" && Normalize("") is null, "normalize");
+    }
+}
+
 // docs/PLAN.md §5.11 (R-B19): the "Tracking & Code" group on settings. Every save of a settings node is checked here and
 // refused with a German message naming the field and line (shown as a backoffice error toast). Parse rule, mirrored by the
 // frontend's settings reader: split on \n, trim each line, skip empty lines; line numbers count every line, empty ones too.
@@ -1158,6 +1242,17 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
             {
                 notification.CancelOperation(new Umbraco.Cms.Core.Events.EventMessage("Tracking & Code", message, Umbraco.Cms.Core.Events.EventMessageType.Error));
                 return;
+            }
+            // §5.17 (R-B30): the four website colours, stored as "#rrggbb" (or empty), refused when a pair is too weak.
+            if (node.Properties.Any(p => p.Alias == SiteColors.Fields[0].Alias))
+            {
+                foreach (var (alias, _, _) in SiteColors.Fields)
+                    if (SiteColors.Normalize(node.GetValue<string>(alias)) is { } hex && hex != node.GetValue<string>(alias)) node.SetValue(alias, hex);
+                if (SiteColors.Problem(SiteColors.Fields.Select(f => node.GetValue<string>(f.Alias)).ToArray()) is { } colorMessage)
+                {
+                    notification.CancelOperation(new Umbraco.Cms.Core.Events.EventMessage("Farben", colorMessage, Umbraco.Cms.Core.Events.EventMessageType.Error));
+                    return;
+                }
             }
         }
     }
