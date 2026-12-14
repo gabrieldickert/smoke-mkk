@@ -142,6 +142,7 @@ static class Mail
 
     // Runs the plan after Umbraco's boot (Program.cs) — i.e. after uSync's startup import —, before the seeder and before the
     // sender starts. The plan name predates R-B7; the executed state is stored under it, so it stays.
+    // §5.6 (R-B29) "home-wish-section-1" follows it: appends the product-wish block (HomeWishSectionStep in Seeder.cs).
     // §5.6 (R-B7) "home-sections-1": builds home.sections from the values saved before the import (HomeSections in Seeder.cs).
     // Added only once uSync has created `sections` and the element types, so a failed import is a Warning and the next start
     // retries (like the seeder) instead of marking the step done; once done, it always stays in the plan.
@@ -152,8 +153,18 @@ static class Mail
         var plan = new MigrationPlan("SmokeMkk.OutboundMail");
         plan.From(string.Empty).To<CreateOutboundMail>("outbound-mail-1");
         var upgrader = new Upgrader(plan);
-        if (keyValues.GetValue(upgrader.StateValueKey) == "home-sections-1" || HomeSections.Ready(services.GetRequiredService<IContentTypeService>()))
+        var state = keyValues.GetValue(upgrader.StateValueKey);
+        var types = services.GetRequiredService<IContentTypeService>();
+        if (state is "home-sections-1" or "home-wish-section-1" || HomeSections.Ready(types))
+        {
             plan.To<HomeSectionsStep>("home-sections-1");
+            // §5.6 (R-B29): same postpone rule, once uSync has created homeWishSection.
+            if (state == "home-wish-section-1" || HomeSections.WishReady(types))
+                plan.To<HomeWishSectionStep>("home-wish-section-1");
+            else
+                services.GetRequiredService<ILoggerFactory>().CreateLogger("SmokeMkk.Cms.HomeSections")
+                    .LogWarning("Home wish section step postponed: homeWishSection missing; is the uSync import done?");
+        }
         else
             services.GetRequiredService<ILoggerFactory>().CreateLogger("SmokeMkk.Cms.HomeSections")
                 .LogWarning("Home sections step postponed: home.sections or its element types missing; is the uSync import done?");

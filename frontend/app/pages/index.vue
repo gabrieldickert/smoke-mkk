@@ -25,15 +25,16 @@ const LOCATIONS_FALLBACK: LocationsSection = {
   locationsKicker: S['section.locations.kicker'],
   locationsLead: S['section.locations.lead'],
 }
-const sections = computed<HomeSection[]>(() => {
-  const list = home.value?.sections ?? []
-  return list.some((s) => s.type === 'homeLocationsSection') ? list : [...list, LOCATIONS_FALLBACK]
-})
-// §5.17 B12 / L5 (R-F16): the product-wish section closes the page while any category allows
-// wishes; then the last editor section keeps its rule like the others. A failed read: no section.
+// §5.17 B12 / L5 + §5.6 (R-F17): the product-wish block renders at its position only while any
+// category allows wishes; otherwise it is dropped here, so the rule logic (lastIndex) sees the real
+// last section. No block → no wish section. A failed categories read: no section.
 const { data: categories } = await useContent('categories')
 const wishesOn = computed(() => (categories.value ?? []).some((c) => c.allowWish))
-const lastIndex = computed(() => sections.value.length - (wishesOn.value ? 0 : 1))
+const sections = computed<HomeSection[]>(() => {
+  const list = (home.value?.sections ?? []).filter((s) => s.type !== 'homeWishSection' || wishesOn.value)
+  return list.some((s) => s.type === 'homeLocationsSection') ? list : [...list, LOCATIONS_FALLBACK]
+})
+const lastIndex = computed(() => sections.value.length - 1)
 const sliderSection = computed(() => sections.value.find((s) => s.type === 'homeSliderSection'))
 // §5.6: the hero logo is the page's <h1>; with the hero off or missing a visually hidden <h1> takes
 // its place (home metaTitle, else the §6 html title), so there is always exactly one.
@@ -599,8 +600,16 @@ function jumpToMap() {
       >
         <hr class="section-rule mt-0!" />
       </div>
+
+      <!-- Product wishes (§5.17 B12, R-F17): the block's title and lead; filtered out above while no
+           category allows wishes. -->
+      <ProductWishes
+        v-if="s.type === 'homeWishSection'"
+        :title="s.wishTitle"
+        :lead="s.wishLead"
+        :rule="si < lastIndex"
+      />
     </template>
-    <ProductWishes v-if="wishesOn" />
   </div>
 </template>
 

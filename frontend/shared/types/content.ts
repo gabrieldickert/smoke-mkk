@@ -41,7 +41,14 @@ export interface LocationsSection {
   locationsKicker: string
   locationsLead: string
 }
-export type HomeSection = HeroSection | SliderSection | UspSection | MachinesSection | LocationsSection
+// §5.6 R-F17: the B12 product-wish section as a block; the page renders it only while a category
+// has allowWish on (L5). Empty lead = no paragraph.
+export interface WishSection {
+  type: 'homeWishSection'
+  wishTitle: string
+  wishLead: string
+}
+export type HomeSection = HeroSection | SliderSection | UspSection | MachinesSection | LocationsSection | WishSection
 
 export interface HomeContent {
   metaTitle: string

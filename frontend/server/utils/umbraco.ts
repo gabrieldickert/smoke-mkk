@@ -78,6 +78,7 @@ const SECTION_MAPPERS: { [T in HomeSection['type']]: (p: Props) => Extract<HomeS
     locationsKicker: str(p.locationsKicker),
     locationsLead: str(p.locationsLead),
   }),
+  homeWishSection: (p) => ({ type: 'homeWishSection', wishTitle: str(p.wishTitle), wishLead: str(p.wishLead) }),
 }
 
 // §5.6 rules: editor order; `active === false` skipped (missing counts as on); only the first block

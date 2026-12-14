@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// §5.17 B12 (R-F16): the product-wish section at the end of the home page — a one-field form that
-// creates an unpublished wish, and the published wishes with a `Will ich auch` vote each. pages/index
-// renders it only while a category has L5 allowWish on. The list comes with the server HTML; a
+// §5.17 B12 (R-F16): the product-wish section of the home page — a one-field form that creates an
+// unpublished wish, and the published wishes with a `Will ich auch` vote each. Since R-F17 (§5.6) it
+// is the `homeWishSection` block: pages/index renders it at the block's position with the block's
+// title and lead, and only while a category has L5 allowWish on. The list comes with the server HTML; a
 // failed list read just shows no list (the form still works).
 //
 // ui-ux-pro-max Forms & Feedback: a visible label (input-labels), the error under the field tied
@@ -15,6 +16,10 @@ import { track } from '~/utils/analytics'
 import { fill, splitAt, strings as S } from '~/utils/strings'
 
 const MAX = 100 // §5.17: name max 100 characters
+
+// title/lead: the block's wishTitle/wishLead (empty lead = no paragraph). rule: the closing section
+// rule as in the other sections; off when this is the page's last section (§5.6, R-F6).
+withDefaults(defineProps<{ title: string; lead?: string; rule?: boolean }>(), { lead: '', rule: true })
 
 const { data: wishes } = await useAsyncData('product-wishes', () => fetchProductWishes().catch(() => []))
 const { data: settings } = useContent('settings')
@@ -104,11 +109,17 @@ const link =
 </script>
 
 <template>
-  <section aria-labelledby="wish-title" class="mx-auto max-w-3xl px-4 pt-[clamp(4.5rem,7.8vw,7rem)] pb-16 sm:px-6">
-    <Reveal>
+  <section aria-labelledby="wish-title" class="pt-[clamp(4.5rem,7.8vw,7rem)]" :class="{ 'pb-16': !rule }">
+    <Reveal class="mx-auto max-w-3xl px-4 sm:px-6">
       <h2 id="wish-title" class="heading text-center text-[clamp(2.5rem,6vw,4.5rem)] leading-none text-balance">
-        {{ S['wish.title'] }}
+        {{ title }}
       </h2>
+      <p
+        v-if="lead"
+        class="mx-auto mt-5 max-w-[40rem] text-center text-[clamp(1.125rem,1.6vw,1.375rem)] leading-snug font-bold whitespace-pre-line text-pretty"
+      >
+        {{ lead }}
+      </p>
 
       <!-- The card: the form, or after a success its line (focusable, so it is read and keyboard
            users continue from here). Same card and control language as the R-F4 forms. -->
@@ -252,5 +263,8 @@ const link =
         ></div
       >
     </Reveal>
+    <div v-if="rule" class="mx-auto max-w-[82rem] px-4 sm:px-6">
+      <hr class="mt-[clamp(4.5rem,8.3vw,7.5rem)] border-0 border-t border-foreground" />
+    </div>
   </section>
 </template>

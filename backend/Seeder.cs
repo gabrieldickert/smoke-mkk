@@ -267,7 +267,7 @@ public static class Seeder
 
     static void Site(IContentService content, IContentTypeService types, IJsonSerializer json, ILogger log)
     {
-        string[] aliases = ["settings", "home", "legalPage", "locationList", "location", "machine", "machineSlide", .. HomeSections.ElementTypes];
+        string[] aliases = ["settings", "home", "legalPage", "locationList", "location", "machine", "machineSlide", .. HomeSections.ElementTypes, HomeSections.WishType];
         var missing = aliases.Where(a => types.Get(a) is null).ToList();
         if (missing.Count > 0)
         {
@@ -338,12 +338,14 @@ public static class Seeder
     }
 
     // §6 seed values of the keys §5.1 maps onto `home` (owner's wording from the website draft). §5.6 (R-B7): everything but
-    // the meta fields lives in the `sections` Block List, five blocks in page order, all switched on.
+    // the meta fields lives in the `sections` Block List, five blocks in page order, all switched on; (R-B29) plus the
+    // product-wish block at the end, as the `home-wish-section-1` step gives an existing database.
     static void Home(IContent n, IContentTypeService types, IJsonSerializer json)
     {
         n.SetValue("metaTitle", "Smoke MKK - Vapes, Drinks, Snacks & More!");
         n.SetValue("metaDescription", "Vapes, Drinks und Snacks aus dem Automaten, rund um die Uhr. Alle Standorte zwischen Rodgau und Fulda, mit Bestand auf der Karte.");
-        n.SetValue("sections", HomeSections.Build(types, json, HomeSeed(json, types.Get("machineSlide")!.Key), HomeSections.NewKeys()));
+        n.SetValue("sections", HomeSections.AppendWish(types, json,
+            HomeSections.Build(types, json, HomeSeed(json, types.Get("machineSlide")!.Key), HomeSections.NewKeys())));
     }
 
     // The flat values per §5.1 alias, in the stored format (repeatable textstrings newline-separated, the slides as Block
@@ -545,6 +547,86 @@ public static class HomeSections
             Expose = keys.Select(k => new BlockItemVariation(k, null, null)).ToList(),
         };
         return json.Serialize(value);
+    }
+
+    // §5.6 (R-B29) the product-wish block: not part of Layout above, so `home-sections-1` keeps building exactly the five
+    // R-B7 blocks; the seeder and `home-wish-section-1` append it after the last block.
+    public const string WishType = "homeWishSection";
+
+    public static bool WishReady(IContentTypeService types) => Ready(types) && types.Get(WishType) is not null;
+
+    // The stored `sections` value with one wish block (active, the §6 heading, no lead) appended — or null when it already
+    // holds a block of that type. The block is serialized like Build's, then its layout/contentData/expose entries are added
+    // to the existing arrays, so every existing block (keys, values, settings) passes through untouched.
+    public static string? AppendWish(IContentTypeService types, IJsonSerializer json, string? sections)
+    {
+        var typeKey = types.Get(WishType)!.Key;
+        var key = Guid.NewGuid();
+        var block = JsonNode.Parse(json.Serialize(new BlockListValue([new BlockListLayoutItem(key)])
+        {
+            ContentData =
+            [
+                new BlockItemData(key, typeKey, WishType)
+                {
+                    Values =
+                    [
+                        new BlockPropertyValue { Alias = "active", Value = true },
+                        new BlockPropertyValue { Alias = "wishTitle", Value = "Was fehlt dir im Automaten?" },
+                    ],
+                },
+            ],
+            Expose = [new BlockItemVariation(key, null, null)],
+        }))!.AsObject();
+        if (string.IsNullOrWhiteSpace(sections)) return block.ToJsonString();
+
+        var value = JsonNode.Parse(sections)!.AsObject();
+        if (value["contentData"] is JsonArray existing
+            && existing.Any(d => Guid.TryParse((string?)d?["contentTypeKey"], out var k) && k == typeKey)) return null;
+        void Add(JsonObject target, JsonObject source, string name)
+        {
+            if (target[name] is not JsonArray list) target[name] = list = [];
+            foreach (var item in source[name]!.AsArray()) list.Add(item!.DeepClone());
+        }
+        if (value["layout"] is not JsonObject layout) value["layout"] = layout = [];
+        Add(layout, block["layout"]!.AsObject(), Constants.PropertyEditors.Aliases.BlockList);
+        Add(value, block, "contentData");
+        Add(value, block, "expose");
+        return value.ToJsonString();
+    }
+}
+
+// §5.6 (R-B29) "home-wish-section-1" in the SmokeMkk migration plan (Mail.MigrateAsync), once per database: appends the
+// product-wish block when `home` has none. Published without pending edits → published (the live page gains the section);
+// a pending draft or never published → saved only, so no editor's unpublished work goes live. Fresh install: no `home` yet,
+// the seeder includes the block.
+public class HomeWishSectionStep(IMigrationContext context, IContentService content, IContentTypeService types, IJsonSerializer json,
+    ILogger<HomeWishSectionStep> log) : AsyncMigrationBase(context)
+{
+    const int SuperUser = -1;
+
+    protected override Task MigrateAsync()
+    {
+        if (content.GetRootContent().FirstOrDefault(c => c.ContentType.Alias == "home") is not { } home)
+        {
+            log.LogInformation("Home wish section: no home node yet; the seeder creates it.");
+            return Task.CompletedTask;
+        }
+        if (HomeSections.AppendWish(types, json, home.GetValue<string>("sections")) is not { } value)
+        {
+            log.LogInformation("Home wish section: home {Id} already has one; nothing added.", home.Id);
+            return Task.CompletedTask;
+        }
+        var publish = home.Published && !home.Edited;
+        home.SetValue("sections", value);
+        content.Save(home, SuperUser);
+        if (publish)
+        {
+            var result = content.Publish(home, ["*"], SuperUser);
+            if (!result.Success) throw new InvalidOperationException($"Home wish section: publishing home failed: {result.Result}.");
+        }
+        RebuildCache = true;
+        log.LogInformation("Home wish section: block appended to home {Id} (published: {Published}).", home.Id, publish);
+        return Task.CompletedTask;
     }
 }
 

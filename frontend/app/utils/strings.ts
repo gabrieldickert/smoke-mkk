@@ -196,7 +196,6 @@ export const strings = {
   'section.locations.lead':
     'Such dir einen Automaten in deiner Nähe aus und schau, ob deine Lieblingssachen verfügbar sind!',
   // §5.17 B12 (R-F16): the product-wish section at the end of the home page. Errors reuse form.error.*.
-  'wish.title': 'Was fehlt dir im Automaten?',
   'wish.label': 'Dein Vorschlag',
   'wish.submit': 'Vorschlagen',
   'wish.success': 'Danke! Wir schauen uns deinen Vorschlag an.',

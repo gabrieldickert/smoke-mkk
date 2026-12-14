@@ -484,7 +484,7 @@ static async Task<IResult> SubmitWish(HttpContext http, FormTokens tokens, ICont
     // R-B28: a duplicate (published or not; trashed nodes have left the list) creates nothing and still answers 204; more than
     // ProductWishes.MaxQueued unpublished → 429, warned once per full spell, without wish text.
     // ponytail: reads all children per create (fine at hundreds); a name index if the list ever grows to thousands.
-    var wishes = content.GetPagedChildren(list.Id, 0, int.MaxValue, out _).Where(w => !w.Trashed).ToList();
+    var wishes = content.GetPagedChildren(list.Id, 0, int.MaxValue, out _, propertyAliases: null, filter: null, ordering: null).Where(w => !w.Trashed).ToList();
     var log = logs.CreateLogger("SmokeMkk.Cms.ProductWishes");
     var key = ProductWishes.Key(name);
     if (wishes.Any(w => ProductWishes.Key(w.Name ?? "") == key)) return Results.NoContent();
