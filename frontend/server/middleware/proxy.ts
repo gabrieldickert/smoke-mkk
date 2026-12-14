@@ -8,9 +8,17 @@
 // §5.17 B12 (R-F16): /api/product-wishes and /api/product-wishes/{key}/vote. §5.17 R-F19:
 // /api/maintenance-pass/{token} (the gate itself calls Umbraco directly).
 const FORWARD = /^\/(?:api\/(?:(?:locations|search)(?:\?|$)|machines\/|forms\/|product-wishes(?:[/?]|$)|maintenance-pass\/)|umbraco(?:[/?]|$)|media\/|App_Plugins\/)/
+// R-F21 (security audit 2026-12-14): refused with 404 before forwarding. Traversal (`..`, encoded
+// dot, slash, backslash) in the path part only, since the backoffice sign-in carries %2F in its query
+// (redirect_uri); and the Delivery API, which only Nitro reads, directly (server/utils/umbraco.ts).
+const REFUSE_PATH = /\.\.|%2e|%2f|%5c/i
+const REFUSE = /^\/umbraco\/delivery(?:[/?]|$)/i
 
 export default defineEventHandler((event) => {
   if (!FORWARD.test(event.path)) return
+  if (REFUSE.test(event.path) || REFUSE_PATH.test(event.path.split('?')[0]!)) {
+    throw createError({ statusCode: 404 })
+  }
   // X-Forwarded-For = the client's address, overwriting any incoming value so a client cannot
   // spoof it (PM, R-B4): the backend trusts this header from loopback/private proxies, so its K8
   // 5-per-IP rate limit counts per visitor instead of site-wide.

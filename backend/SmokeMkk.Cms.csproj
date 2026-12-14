@@ -17,6 +17,11 @@
     <PackageReference Include="Umbraco.Cms" Version="17.8.2" />
     <PackageReference Include="Umbraco.Community.DynamicImages.uSync" Version="1.0.0" />
     <PackageReference Include="uSync" Version="17.6.4" />
+    <!-- R-B34 (PM 2026-12-14, PLAN.md §10 "Security audit"): rich-text sanitising behind Umbraco's IHtmlSanitizer. -->
+    <PackageReference Include="HtmlSanitizer" Version="11.0.88" />
+    <!-- R-B34: direct pin over the vulnerable transitive 10.0.2 (GHSA-jhxf-6qff-p2jg, fixed in 10.0.16); drop it once
+         Umbraco.Cms itself references >= 10.0.16. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
   <!-- docs/PLAN.md §5.17 B2 (R-B26): after every build, run the startup self-checks (Program.cs, before the host is built)

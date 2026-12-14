@@ -80,11 +80,14 @@ builder.CreateUmbracoBuilder()
     .AddNotificationAsyncHandler<uSync.BackOffice.uSyncImportStartingNotification, HomeSnapshot>()   // §5.6: saves home's flat values before uSync drops them
     .AddUrlProvider<PreviewUrls>()   // §5.5: preview URLs on the Nuxt site; normal URLs stay with Umbraco's default provider
     .AddNotificationHandler<ContentSavingNotification, TrackingCode>()   // §5.11: Tracking & Code — admins only, bad lines refused
+    .AddNotificationHandler<ContentCopyingNotification, TrackingCode>()   // R-B34: a non-admin cannot copy settings into a second node
     .AddNotificationHandler<ContentSavingNotification, LocationMachines>()   // §5.14: picked Vendon machines → address, slug, validation
     .AddNotificationHandler<ContentSavedNotification, LocationMachines>()   // §5.14: … and the unpublished machine children
     .AddNotificationHandler<MediaSavingNotification, MediaDownscale>()   // §5.17 ST6: originals over 2400 px downscaled on save
     .AddNotificationHandler<ContentDeletedNotification, ProductWishVotes>()   // §5.17 B12: a deleted wish takes its votes along
     .Build();
+// R-B34: replaces Umbraco's NoopHtmlSanitizer, so every rich-text save is sanitized (RteSanitizer below).
+builder.Services.AddUnique<Umbraco.Cms.Core.Security.IHtmlSanitizer, RteSanitizer>();
 // §5.17 L5 showInBanner (R-B27): the Delivery API's own response builder, wrapped so a banner whose category has showInBanner
 // off is never delivered (query, item, children — every content endpoint goes through it).
 var deliveryBuilder = builder.Services.Last(d => d.ServiceType == typeof(Umbraco.Cms.Core.DeliveryApi.IApiContentResponseBuilder));
@@ -133,14 +136,17 @@ builder.Services.AddRateLimiter(o =>
     static bool FormPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method) && c.Request.Path.StartsWithSegments("/api/forms");
     static bool WishPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method) && c.Request.Path.StartsWithSegments("/api/product-wishes");
     // R-B28: a new wish (not a vote) has its own window instead, 3 per client IP per 24 hours (sliding, hourly segments).
-    static bool WishCreate(HttpContext c) => HttpMethods.IsPost(c.Request.Method)
-        && c.Request.Path.Equals("/api/product-wishes", StringComparison.OrdinalIgnoreCase);
+    // R-B34: exact-path partitions compare without trailing '/' — routing answers "/api/product-wishes/" too, so the bare
+    // Equals let that spelling skip its window.
+    static bool PathIs(HttpContext c, string path) => (c.Request.Path.Value ?? "").TrimEnd('/').Equals(path, StringComparison.OrdinalIgnoreCase);
+    static bool WishCreate(HttpContext c) => HttpMethods.IsPost(c.Request.Method) && PathIs(c, "/api/product-wishes");
     // §5.17 Maintenance mode (R-B31): the public pass check gets the forms limiter's shape in its own partitions — per client IP
     // 30 per 10 minutes (Nuxt checks a passing editor's cookie at most once a minute per token, and in dev every check comes
     // from Nuxt's one address), then 60 per minute in total.
     static bool PassCheck(HttpContext c) => HttpMethods.IsGet(c.Request.Method) && c.Request.Path.StartsWithSegments("/api/maintenance-pass");
+    // R-B34: the 2FA code step shares the sign-in window, so a code cannot be guessed faster than a password.
     static bool LoginPost(HttpContext c) => HttpMethods.IsPost(c.Request.Method)
-        && c.Request.Path.Equals("/umbraco/management/api/v1/security/back-office/login", StringComparison.OrdinalIgnoreCase);
+        && (PathIs(c, "/umbraco/management/api/v1/security/back-office/login") || PathIs(c, "/umbraco/management/api/v1/security/back-office/verify-2fa"));
     static RateLimitPartition<string> PerIp(string key, int permits, int segments = 10, TimeSpan? window = null) =>
         RateLimitPartition.GetSlidingWindowLimiter(key, _ => new SlidingWindowRateLimiterOptions
             { PermitLimit = permits, Window = window ?? TimeSpan.FromMinutes(10), SegmentsPerWindow = segments, QueueLimit = 0 });
@@ -258,6 +264,7 @@ static void SelfChecks()
 {
     PreviewUrls.Check();          // §5.5 token sign/verify
     TrackingCode.Check();         // §5.11 line rules the frontend re-applies
+    RteSanitizer.Check();         // R-B34 rich-text allow-list: XSS out, TipTap/Umbraco markup unchanged
     SiteColors.Check();           // §5.17 R-B30 contrast maths and floors
     MaintenancePass.Check();      // §5.17 R-B31 pass token: valid, expired, tampered, other purpose
     Mail.Check();                 // §5.4 subject sanitising, address check, retry schedule
@@ -1247,6 +1254,63 @@ static class SiteColors
     }
 }
 
+// R-B34 (security audit 2026-12-14): Umbraco's rich-text value editor passes every saved markup — backoffice UI and Management
+// API alike — through IHtmlSanitizer, whose default is a no-op. This one is mganss HtmlSanitizer with its default allow-list
+// (headings, lists, links, bold/italic, tables, figure, img, address, class/style with a CSS allow-list; no `id`, against
+// DOM clobbering — the Seiteninhalt toolbar has no anchor/id tool) minus form controls,
+// plus Umbraco's own markup: <umb-rte-block(-inline)>, data-* (data-udi, data-anchor, data-content-key), `type` on links
+// ("document"/"media"), and "/{localLink:…}" hrefs (relative, so they pass). Scripts, on* attributes, javascript:/data: URLs,
+// iframe/object/embed/style/form are dropped. Only http, https, mailto, tel survive as schemes.
+// ponytail: values saved before R-B34 are not rewritten (trusted editors wrote them); re-saving a page sanitizes it.
+sealed class RteSanitizer : Umbraco.Cms.Core.Security.IHtmlSanitizer
+{
+    static readonly Ganss.Xss.HtmlSanitizer Sanitizer = Create();
+
+    static Ganss.Xss.HtmlSanitizer Create()
+    {
+        var s = new Ganss.Xss.HtmlSanitizer { AllowDataAttributes = true };
+        foreach (var tag in new[] { "form", "input", "button", "select", "option", "optgroup", "textarea", "label", "fieldset", "legend", "datalist", "output" })
+            s.AllowedTags.Remove(tag);
+        foreach (var tag in new[] { "umb-rte-block", "umb-rte-block-inline" }) s.AllowedTags.Add(tag);
+        s.AllowedAttributes.Add("class");   // not in HtmlSanitizer's defaults since v9; the row keeps it
+        s.AllowedAttributes.Add("type");
+        s.AllowedSchemes.Clear();
+        foreach (var scheme in new[] { "http", "https", "mailto", "tel" }) s.AllowedSchemes.Add(scheme);
+        return s;
+    }
+
+    // HtmlSanitizer instances are thread-safe once configured (its docs); one shared instance.
+    public string Sanitize(string html) => string.IsNullOrEmpty(html) ? html : Sanitizer.Sanitize(html);
+
+    public static void Check()
+    {
+        var s = new RteSanitizer();
+        void Expect(bool ok, string what) { if (!ok) throw new InvalidOperationException($"Rich-text sanitizer self-check failed: {what}."); }
+        var img = s.Sanitize("<img src=x onerror=alert(1)>");
+        Expect(!img.Contains("onerror", StringComparison.OrdinalIgnoreCase), "onerror kept");
+        var js = s.Sanitize("<a href=\"javascript:alert(1)\">x</a>");
+        Expect(!js.Contains("javascript", StringComparison.OrdinalIgnoreCase) && js.Contains(">x</a>"), "javascript: href kept or text lost");
+        Expect(!s.Sanitize("<a href=\"JaVaScRiPt&#58;alert(1)\">x</a>").Contains("alert", StringComparison.OrdinalIgnoreCase), "encoded javascript: kept");
+        Expect(!s.Sanitize("<img src=\"data:image/svg+xml;base64,PHN2Zz4=\">").Contains("data:", StringComparison.OrdinalIgnoreCase), "data: URL kept");
+        Expect(s.Sanitize("<p>a<script>alert(1)</script></p><iframe src=\"https://x.example\"></iframe><object></object><embed><style>p{}</style><form><input></form>") == "<p>a</p>", "script/iframe/object/embed/style/form kept");
+        foreach (var same in new[]
+        {
+            "<p><a href=\"/x\">a</a></p>",
+            "<h2>Kontakt</h2><p>E-Mail: <a href=\"mailto:info@smokemkk.de\">info@smokemkk.de</a></p><address>OMS GmbH<br>63619 Bad Orb</address>",
+            "<ul><li><strong>b</strong> <em>i</em></li></ul><ol><li>1</li></ol>",
+            "<p><a type=\"document\" href=\"/{localLink:3b2b4d6a-0c8e-4f39-9a63-7c1f0e2d5a11}\" title=\"Start\">Start</a></p>",
+            "<p><a href=\"https://example.com/\" target=\"_blank\" rel=\"noopener\">e</a></p>",
+            "<figure><img src=\"/media/abc/x.jpg\" alt=\"x\" width=\"300\" height=\"200\" data-udi=\"umb://media/0f7c3a7b2a9b4c1e8d6f5e4d3c2b1a09\"><figcaption>f</figcaption></figure>",
+            "<umb-rte-block data-content-key=\"8c0b6f2e-5d1a-4b7e-9f3c-2a1d0e9b8c7f\"></umb-rte-block>",
+            "<h3 data-anchor=\"top\">t</h3><table><tbody><tr><td colspan=\"2\">t</td></tr></tbody></table>",
+        })
+            Expect(s.Sanitize(same) == same, $"changed allowed markup {same} into {s.Sanitize(same)}");
+        // style is re-serialised by the CSS parser ("text-align: center;"), the declaration survives.
+        var styled = s.Sanitize("<p class=\"note\" style=\"text-align: center\">c</p>");
+        Expect(styled.Contains("class=\"note\"") && styled.Contains("text-align: center"), $"class/style lost: {styled}");
+    }
+}
+
 // docs/PLAN.md §5.11 (R-B19): the "Tracking & Code" group on settings. Every save of a settings node is checked here and
 // refused with a German message naming the field and line (shown as a backoffice error toast). Parse rule, mirrored by the
 // frontend's settings reader: split on \n, trim each line, skip empty lines; line numbers count every line, empty ones too.
@@ -1258,9 +1322,19 @@ static class SiteColors
 // boundary: when the saving backoffice user is not an Administrator, the three stored values are put back before the save.
 // Saves without a backoffice user (seeder, uSync, background jobs) pass unchanged.
 class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor security, IContentService contents, ILogger<TrackingCode> log)
-    : Umbraco.Cms.Core.Events.INotificationHandler<ContentSavingNotification>
+    : Umbraco.Cms.Core.Events.INotificationHandler<ContentSavingNotification>, Umbraco.Cms.Core.Events.INotificationHandler<ContentCopyingNotification>
 {
     public static readonly string[] Aliases = ["scriptVariables", "customScript", "scriptDomains"];
+    const string OneSettings = "Es gibt bereits Einstellungen. Bitte bearbeite die vorhandenen.";
+
+    // R-B34: ContentService.Copy saves the copy without a ContentSavingNotification, so "Kopieren" would bypass the guard below.
+    public void Handle(ContentCopyingNotification notification)
+    {
+        var user = security.BackOfficeSecurity?.CurrentUser;
+        if (user is null || user.IsAdmin() || notification.Copy.ContentType.Alias != "settings") return;
+        log.LogWarning("Settings: non-admin user {UserId} tried to copy the settings node; refused.", user.Id);
+        notification.CancelOperation(new Umbraco.Cms.Core.Events.EventMessage("Einstellungen", OneSettings, Umbraco.Cms.Core.Events.EventMessageType.Error));
+    }
     public const string EditorWritable = "stockLowPercent";   // §5.17 A4: the one settings field a Redakteur may change
     static bool Same(object? a, object? b) => string.Equals(Convert.ToString(a, CultureInfo.InvariantCulture) ?? "", Convert.ToString(b, CultureInfo.InvariantCulture) ?? "", StringComparison.Ordinal);
     public const int MaxScript = 20_000, MaxValue = 200;
@@ -1274,6 +1348,13 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
         {
             if (user is not null && !user.IsAdmin())
             {
+                // R-B34: one settings node only — a non-admin may not create a second one (the site reads the first it finds).
+                if (!node.HasIdentity && contents.Count("settings") > 0)
+                {
+                    log.LogWarning("Settings: non-admin user {UserId} tried to create a second settings node; refused.", user.Id);
+                    notification.CancelOperation(new Umbraco.Cms.Core.Events.EventMessage("Einstellungen", OneSettings, Umbraco.Cms.Core.Events.EventMessageType.Error));
+                    return;
+                }
                 var stored = node.HasIdentity ? contents.GetById(node.Id) : null;   // a fresh copy of the saved draft, not this instance
                 var restored = 0;
                 foreach (var alias in Aliases)
@@ -1286,7 +1367,8 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
                 if (restored > 0) log.LogWarning("Tracking & Code: {Count} values from non-admin user {UserId} kept at their stored values.", restored, user.Id);
                 // §5.17 A4 (R-B26): a Redakteur may change only stockLowPercent on settings. Seeder.SettingsPermissions makes the
                 // other fields read-only in the UI (17.8.2 enforces that in the UI only); this puts every other stored value back.
-                if (stored is not null && user.Groups.Any(g => g.Alias == Seeder.EditorGroupAlias))
+                // R-B34: applies to every non-admin user, whatever group they are in — not only `redakteur`.
+                if (stored is not null)
                 {
                     var kept = 0;
                     foreach (var property in node.Properties.Where(p => p.Alias != EditorWritable))
@@ -1297,7 +1379,7 @@ class TrackingCode(Umbraco.Cms.Core.Security.IBackOfficeSecurityAccessor securit
                         kept++;
                     }
                     if (node.Name != stored.Name) { node.Name = stored.Name; kept++; }
-                    if (kept > 0) log.LogWarning("Settings: {Count} values from Redakteur user {UserId} kept at their stored values (only {Alias} is theirs).", kept, user.Id, EditorWritable);
+                    if (kept > 0) log.LogWarning("Settings: {Count} values from non-admin user {UserId} kept at their stored values (only {Alias} is theirs).", kept, user.Id, EditorWritable);
                 }
             }
             if (Problem(node.GetValue<string>("scriptVariables"), node.GetValue<string>("customScript"), node.GetValue<string>("scriptDomains")) is { } message)
