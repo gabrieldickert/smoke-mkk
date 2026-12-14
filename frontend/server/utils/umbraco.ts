@@ -47,7 +47,7 @@ async function delivery<T>(path: string, preview = false): Promise<T> {
 const blockItems = (v: unknown) => (v as { items?: { content?: Item }[] } | null)?.items ?? []
 
 // §5.6: one mapper per element type, each reading today's aliases (§5.1).
-const SECTION_MAPPERS: { [T in HomeSection['type']]: (p: Props) => Extract<HomeSection, { type: T }> } = {
+const SECTION_MAPPERS: { [T in HomeSection['type']]: (p: Props, id: string) => Extract<HomeSection, { type: T }> } = {
   homeHeroSection: (p) => ({ type: 'homeHeroSection', heroKicker: str(p.heroKicker), heroLogoAlt: str(p.heroLogoAlt) }),
   homeSliderSection: (p) => ({
     type: 'homeSliderSection',
@@ -79,19 +79,35 @@ const SECTION_MAPPERS: { [T in HomeSection['type']]: (p: Props) => Extract<HomeS
     locationsLead: str(p.locationsLead),
   }),
   homeWishSection: (p) => ({ type: 'homeWishSection', wishTitle: str(p.wishTitle), wishLead: str(p.wishLead) }),
+  // §5.6 R-F17 part 2: the free section. Rich text as on content pages (`markup`, trusted editor
+  // HTML); image as the banner's (site-relative /media only) with the media item's name as alt (PM
+  // 2026-12-14: no alt property on media); the button needs a name (it is the button text).
+  homeTextSection: (p, id) => {
+    const img = (Array.isArray(p.textImage) ? p.textImage[0] : null) as Media | null
+    const link = firstLink(p.textLink, true)
+    return {
+      type: 'homeTextSection',
+      id,
+      kicker: str(p.textKicker).trim(),
+      title: str(p.textTitle).trim(),
+      bodyHtml: str((p.textBody as { markup?: unknown } | null)?.markup),
+      image: img?.url?.startsWith('/') ? { url: img.url, alt: str(img.name).trim() } : null,
+      link: link?.title ? link : null,
+    }
+  },
 }
 
 // §5.6 rules: editor order; `active === false` skipped (missing counts as on); only the first block
-// of each type; unknown element types skipped. homeLocationsSection has no `active`, so it is never
+// of each type, except homeTextSection, which repeats (R-F17 part 2); unknown element types skipped. homeLocationsSection has no `active`, so it is never
 // skipped. A missing homeLocationsSection is the page's to add (it renders at the end, §6 fallbacks).
 function mapSections(blocks: Item[]): HomeSection[] {
   const seen = new Set<string>()
   const out: HomeSection[] = []
-  for (const { contentType, properties: p = {} } of blocks) {
+  for (const [i, { id, contentType, properties: p = {} }] of blocks.entries()) {
     if (!contentType || !Object.hasOwn(SECTION_MAPPERS, contentType) || seen.has(contentType)) continue
-    seen.add(contentType)
+    if (contentType !== 'homeTextSection') seen.add(contentType)
     if (p.active === false) continue
-    out.push(SECTION_MAPPERS[contentType as HomeSection['type']](p))
+    out.push(SECTION_MAPPERS[contentType as HomeSection['type']](p, id || `block-${i}`))
   }
   return out
 }
@@ -182,12 +198,15 @@ function mapLegal(item: Item): LegalContent {
 // the Delivery API has no signed crop URL; a large upload costs its full size for a 32 px strip. Upgrade
 // path: the backend adds a signed `GetCropUrl(height: 64, furtherOptions: "&format=webp")` (contract).
 interface Link {
+  title?: string | null
   url?: string | null
   queryString?: string | null
   target?: string | null
+  linkType?: string | null
   route?: { path?: string } | null
 }
 interface Media {
+  name?: string
   url?: string
   width?: number
   height?: number
@@ -196,14 +215,27 @@ const SAFE_HREF = /^(?:https?:\/\/|mailto:|tel:|\/(?!\/))/i
 
 // §5.17 A3 (R-F16): `location` is a single-node Content Picker, null or a 0–1 item array; with
 // `expand=properties[location]` the item carries its own properties, and with them the slug.
+// The first link of a Multi URL Picker (max 1) with a safe href, or null. title = the link's name.
+// navStyle (R-F17 part 2, PM 2026-12-14): Content links take route.path without its trailing slash
+// as the nav links do; the rest take url. Without it, the banner's rule as before (url, else path).
+function firstLink(v: unknown, navStyle = false): NavLink | null {
+  const l = (Array.isArray(v) ? v[0] : null) as Link | null
+  const base = !l
+    ? ''
+    : navStyle && l.linkType === 'Content'
+      ? str(l.route?.path).replace(/(.)\/$/, '$1')
+      : l.url || l.route?.path || ''
+  const href = l ? `${base}${l.queryString ?? ''}` : ''
+  return l && SAFE_HREF.test(href) ? { title: str(l.title).trim(), href, newTab: l.target === '_blank' } : null
+}
+
 function mapBanner(item: Item): BannerContent {
   const p = item.properties ?? {}
-  const l = (Array.isArray(p.link) ? p.link[0] : null) as Link | null
-  const href = l ? `${l.url || l.route?.path || ''}${l.queryString ?? ''}` : ''
+  const l = firstLink(p.link)
   const loc = (Array.isArray(p.location) ? p.location[0] : null) as Item | null
   return {
     text: str(p.text).trim(),
-    link: SAFE_HREF.test(href) ? { href, newTab: l?.target === '_blank' } : null,
+    link: l ? { href: l.href, newTab: l.newTab } : null,
     image: media(p.image),
     locationSlug: str(loc?.properties?.slug).trim() || null,
   }

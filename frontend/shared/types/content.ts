@@ -48,7 +48,25 @@ export interface WishSection {
   wishTitle: string
   wishLead: string
 }
-export type HomeSection = HeroSection | SliderSection | UspSection | MachinesSection | LocationsSection | WishSection
+// §5.6 R-F17 part 2: the free section, repeatable. id = the block key (v-for key). bodyHtml = trusted
+// editor rich text ("" = none); image beside the text from md, below on phones.
+export interface TextSection {
+  type: 'homeTextSection'
+  id: string
+  kicker: string
+  title: string
+  bodyHtml: string
+  image: { url: string; alt: string } | null
+  link: NavLink | null
+}
+export type HomeSection =
+  | HeroSection
+  | SliderSection
+  | UspSection
+  | MachinesSection
+  | LocationsSection
+  | WishSection
+  | TextSection
 
 export interface HomeContent {
   metaTitle: string

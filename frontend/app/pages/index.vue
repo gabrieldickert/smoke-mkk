@@ -270,7 +270,8 @@ function jumpToMap() {
          section's closing rule separates it from the next one, so the last section drops its rule
          (the footer bar follows) and keeps a bottom padding instead; the hero never had one. -->
     <h1 v-if="!hasHero" class="sr-only">{{ home?.metaTitle || S['html.title'] }}</h1>
-    <template v-for="(s, si) in sections" :key="s.type">
+    <!-- Key: the type (each once), the block key for the repeatable free section. -->
+    <template v-for="(s, si) in sections" :key="s.type === 'homeTextSection' ? s.id : s.type">
       <!-- Hero (item 2): gradient, hero.kicker over the Hauptlogo, which is the page's <h1>
            (hero.logo.alt). No edge smoke images (owner, 2026-12-06): the only smoke is the animation
            (intro, scroll smoke). -->
@@ -609,6 +610,9 @@ function jumpToMap() {
         :lead="s.wishLead"
         :rule="si < lastIndex"
       />
+
+      <!-- Free sections (§5.6 R-F17 part 2): as many as the editors add, each at its position. -->
+      <TextSection v-if="s.type === 'homeTextSection'" :section="s" :rule="si < lastIndex" />
     </template>
   </div>
 </template>
