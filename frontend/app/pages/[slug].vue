@@ -6,7 +6,8 @@
 //   form. /karriere also lists the active jobs above the form (title, place · scope, body); without
 //   one it shows jobs.empty as a mailto link to the contact address and no form.
 // - contentPage (§5.10): an editor page (FAQ, Über uns …), rendered like the legal pages: heading
-//   (node name) and rich text, title metaTitle or `{heading} – Smoke MKK`.
+//   (node name) and rich text, title metaTitle or `{heading} – Smoke MKK`; then its page-builder
+//   sections (R-F24) with the home components, look and section rule (one <h1>, sections <h2>).
 // Any other path answers 404 (error.vue, notFound.*).
 import type { PageContent } from '#shared/types/content'
 import { fill, strings as S } from '~/utils/strings'
@@ -24,6 +25,17 @@ if (error.value || !page.value) {
 
 const form = computed(() => (page.value?.contentType === 'formPage' ? page.value : null))
 const content = computed(() => (page.value?.contentType === 'contentPage' ? page.value : null))
+
+// §5.10 R-F24: the sections as on home (index.vue): a wish block only while a category allows
+// wishes (L5; categories read only when the page has one), the last section drops its rule.
+// `?? []`: a cached page from before R-B37 has no `sections`.
+const hasWish = (content.value?.sections ?? []).some((s) => s.type === 'homeWishSection')
+const { data: categories } = hasWish ? await useContent('categories') : { data: ref(null) }
+const sections = computed(() =>
+  (content.value?.sections ?? []).filter(
+    (s) => s.type !== 'homeWishSection' || (categories.value ?? []).some((c) => c.allowWish),
+  ),
+)
 
 const isJobs = form.value?.formKind === 'application'
 const { data: jobs } = isJobs ? await useContent('jobs') : { data: ref(null) }
@@ -62,11 +74,18 @@ const link =
 <template>
   <div>
     <!-- Single root element: the layout's out-in page transition needs one (NUXT_E4004, R-FX2). -->
-    <!-- §5.10 contentPage: LegalPage's width, heading and .rich-text type. -->
-    <article v-if="content" class="mx-auto max-w-3xl px-4 py-16">
-      <h1 class="heading text-3xl hyphens-auto break-words text-balance sm:text-5xl">{{ content.heading }}</h1>
-      <!-- Editor rich text (trusted, from the backoffice only). -->
-      <div v-if="content.body" class="rich-text mt-6 text-lg leading-relaxed" v-html="content.body" />
+    <!-- §5.10 contentPage: LegalPage's width, heading and .rich-text type; then the sections at
+         their own widths, as on home (the section's top padding is the gap, so no bottom padding). -->
+    <article v-if="content">
+      <div class="mx-auto max-w-3xl px-4 pt-16" :class="sections.length ? 'sm:px-6' : 'pb-16'">
+        <h1 class="heading text-3xl hyphens-auto break-words text-balance sm:text-5xl">{{ content.heading }}</h1>
+        <!-- Editor rich text (trusted, from the backoffice only). -->
+        <div v-if="content.body" class="rich-text mt-6 text-lg leading-relaxed" v-html="content.body" />
+      </div>
+      <template v-for="(s, si) in sections" :key="s.type === 'homeTextSection' ? s.id : s.type">
+        <TextSection v-if="s.type === 'homeTextSection'" :section="s" :rule="si < sections.length - 1" />
+        <ProductWishes v-else :title="s.wishTitle" :lead="s.wishLead" :rule="si < sections.length - 1" />
+      </template>
     </article>
     <article v-else-if="form" class="mx-auto max-w-3xl px-4 py-16">
       <h1 class="heading text-3xl hyphens-auto break-words text-balance sm:text-5xl">{{ form.heading }}</h1>

@@ -67,6 +67,8 @@ export type HomeSection =
   | LocationsSection
   | WishSection
   | TextSection
+// §5.10 page builder (R-F24): the blocks a contentPage may hold, the §5.6 shapes.
+export type PageSection = TextSection | WishSection
 
 export interface HomeContent {
   metaTitle: string
@@ -152,6 +154,7 @@ export interface FormPageContent {
 export interface ContentPageContent {
   heading: string
   body: string // rich text markup (trusted editors), rendered with v-html
+  sections: PageSection[] // §5.10 page builder (R-F24): after body, the §5.6 rules
   metaTitle: string
   metaDescription: string
   shareImage: MediaImage | null // §5.10 "Share image": og:image / twitter:image

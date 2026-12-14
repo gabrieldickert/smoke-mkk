@@ -11,6 +11,7 @@ import type {
   FormPageContent,
   HomeContent,
   HomeSection,
+  PageSection,
   JobContent,
   LegalContent,
   MediaImage,
@@ -111,6 +112,8 @@ function mapSections(blocks: Item[]): HomeSection[] {
   }
   return out
 }
+
+const isPageSection = (s: HomeSection): s is PageSection => s.type === 'homeTextSection' || s.type === 'homeWishSection'
 
 function mapHome(item: Item): HomeContent {
   const p = item.properties ?? {}
@@ -347,6 +350,8 @@ function mapPage(item: Item): PageContent | null {
       contentType: 'contentPage',
       heading: str(item.name),
       body: str((p.body as { markup?: unknown } | null)?.markup),
+      // §5.10 page builder (R-F24): the home rules (mapSections), only the two page block types.
+      sections: mapSections(blockItems(p.sections).map((b) => b.content ?? {})).filter(isPageSection),
       metaTitle: str(p.metaTitle).trim(),
       metaDescription: str(p.metaDescription).trim(),
       shareImage: media(p.shareImage),
