@@ -18,6 +18,8 @@ using Umbraco.Cms.Core.Notifications;
 using Umbraco.Cms.Core.PublishedCache;
 using Umbraco.Cms.Core.Services;
 using Umbraco.Cms.Core.Services.Navigation;
+using Umbraco.Cms.Core.Sync;
+using Umbraco.Cms.Infrastructure.DependencyInjection;
 using Umbraco.Extensions;
 
 // §5.17 B2 (R-B26): every startup self-check runs first, before the host is built; a mismatch throws and the process exits
@@ -76,6 +78,8 @@ builder.CreateUmbracoBuilder()
     .AddWebsite()
     .AddDeliveryApi()
     .AddComposers()
+    // R-B38: a recreated container has a new hostname, so Umbraco would elect it Subscriber and skip uSync import, seeders and migrations. ponytail: one instance only, revisit if ever load balanced.
+    .SetServerRegistrar<SingleServerRoleAccessor>()
     .AddNotificationAsyncHandler<UnattendedInstallNotification, GermanAdmin>()
     .AddNotificationAsyncHandler<uSync.BackOffice.uSyncImportStartingNotification, HomeSnapshot>()   // §5.6: saves home's flat values before uSync drops them
     .AddUrlProvider<PreviewUrls>()   // §5.5: preview URLs on the Nuxt site; normal URLs stay with Umbraco's default provider
